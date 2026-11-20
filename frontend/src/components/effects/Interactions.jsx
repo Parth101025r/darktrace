@@ -1,9 +1,10 @@
-﻿// Global 3D / HUD interactions:
+// Global 3D / HUD interactions:
 // - TargetLock: HUD corner brackets that snap around whatever you hover
 // - useMagnetic: elements with [data-magnetic] lean toward the cursor in 3D
 // - useCameraParallax: exposes --cam-x / --cam-y (-1..1) so backdrop layers pan
 // - CubeLogo: CSS 3D cube that follows the mouse and spins when clicked
 import { useEffect, useRef, useState } from 'react';
+import { eventBus } from '../../hooks/eventBus';
 
 const fine = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 const LOCKABLE = '.card, .dt-card, .dt-stat, .threat-card, .nav-item, .cmd-btn, .top-btn, .icon-btn, .hero-btn, .palette-list li';
@@ -16,6 +17,7 @@ export function TargetLock() {
     const el = ref.current;
     let target = null;
     let raf;
+    let lastBox = '';
 
     const place = () => {
       if (!target || !target.isConnected) {
@@ -25,9 +27,14 @@ export function TargetLock() {
       }
       const r = target.getBoundingClientRect();
       const pad = target.matches('.card, .dt-card, .dt-stat, .threat-card') ? 8 : 5;
-      el.style.transform = `translate3d(${r.left - pad}px, ${r.top - pad}px, 0)`;
-      el.style.width = `${r.width + pad * 2}px`;
-      el.style.height = `${r.height + pad * 2}px`;
+      const box = `${Math.round(r.left - pad)}|${Math.round(r.top - pad)}|${Math.round(r.width + pad * 2)}|${Math.round(r.height + pad * 2)}`;
+      if (box !== lastBox) {
+        // write only when the target actually moved or resized
+        lastBox = box;
+        el.style.transform = `translate3d(${r.left - pad}px, ${r.top - pad}px, 0)`;
+        el.style.width = `${r.width + pad * 2}px`;
+        el.style.height = `${r.height + pad * 2}px`;
+      }
       raf = requestAnimationFrame(place); // follow tilt / scroll while locked
     };
 
@@ -36,6 +43,7 @@ export function TargetLock() {
       if (t === target) return;
       cancelAnimationFrame(raf);
       target = t;
+      lastBox = '';
       if (t) {
         el.classList.add('is-on');
         el.classList.toggle('is-small', !t.matches('.card, .dt-card, .dt-stat, .threat-card'));
@@ -72,32 +80,67 @@ export function TargetLock() {
 export function useMagnetic() {
   useEffect(() => {
     if (!fine()) return undefined;
-    let raf;
-    const onMove = (e) => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        document.querySelectorAll('[data-magnetic]').forEach((el) => {
+    let raf = 0;
+    let items = [];
+    let stale = true;
+    let lastEvent = null;
+    const rects = new WeakMap(); // last un-magnetised centre per element
+
+    // Layout is read only when something changed (scroll, resize, tab switch), never on every mouse move.
+    const refresh = () => {
+      items = [];
+      document.querySelectorAll('[data-magnetic]').forEach((el) => {
+        let it = rects.get(el);
+        if (!it || !el.classList.contains('is-magnet')) {
           const r = el.getBoundingClientRect();
-          const cx = r.left + r.width / 2;
-          const cy = r.top + r.height / 2;
-          const dx = e.clientX - cx;
-          const dy = e.clientY - cy;
-          const reach = Math.max(r.width, r.height) * 0.5 + 40;
-          if (Math.abs(dx) < reach && Math.abs(dy) < reach) {
-            const k = 1 - Math.max(Math.abs(dx), Math.abs(dy)) / reach;
-            el.style.transform = `perspective(300px) translate3d(${dx * 0.22 * k}px, ${dy * 0.3 * k}px, ${k * 10}px) rotateX(${-dy * 0.25 * k}deg) rotateY(${dx * 0.12 * k}deg)`;
-            el.classList.add('is-magnet');
-          } else if (el.classList.contains('is-magnet')) {
-            el.style.transform = '';
-            el.classList.remove('is-magnet');
-          }
-        });
+          it = { el, cx: r.left + r.width / 2, cy: r.top + r.height / 2, reach: Math.max(r.width, r.height) * 0.5 + 40 };
+          rects.set(el, it);
+        }
+        items.push(it);
       });
+      stale = false;
     };
+    const markStale = () => {
+      stale = true;
+    };
+
+    const apply = () => {
+      raf = 0;
+      if (!lastEvent) return;
+      if (stale) refresh();
+      const { clientX, clientY } = lastEvent;
+      for (const it of items) {
+        const dx = clientX - it.cx;
+        const dy = clientY - it.cy;
+        const near = Math.abs(dx) < it.reach && Math.abs(dy) < it.reach;
+        if (near) {
+          const k = 1 - Math.max(Math.abs(dx), Math.abs(dy)) / it.reach;
+          it.el.style.transform = `perspective(300px) translate3d(${dx * 0.22 * k}px, ${dy * 0.3 * k}px, ${k * 10}px) rotateX(${-dy * 0.25 * k}deg) rotateY(${dx * 0.12 * k}deg)`;
+          it.el.classList.add('is-magnet');
+        } else if (it.el.classList.contains('is-magnet')) {
+          it.el.style.transform = '';
+          it.el.classList.remove('is-magnet');
+        }
+      }
+    };
+    const onMove = (e) => {
+      lastEvent = e;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+
     window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('scroll', markStale, { passive: true, capture: true });
+    window.addEventListener('resize', markStale);
+    const off = eventBus.on(({ type }) => type === 'tab' && markStale());
+    const mo = new MutationObserver(markStale); // new [data-magnetic] buttons appear/disappear with the page
+    mo.observe(document.body, { childList: true, subtree: true });
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('scroll', markStale, { capture: true });
+      window.removeEventListener('resize', markStale);
+      off();
+      mo.disconnect();
     };
   }, []);
 }
@@ -105,17 +148,21 @@ export function useMagnetic() {
 export function useCameraParallax() {
   useEffect(() => {
     if (!fine()) return undefined;
-    const root = document.documentElement.style;
+    // Scoped to the backdrop. Setting these on <html> forced a style recalculation of the whole document every frame.
+    const root = document.querySelector('.backdrop')?.style;
+    if (!root) return undefined;
     const target = { x: 0, y: 0 };
     const cur = { x: 0, y: 0 };
-    let raf;
-    const loop = () => {
-      cur.x += (target.x - cur.x) * 0.06;
-      cur.y += (target.y - cur.y) * 0.06;
+    let raf = 0, prev = 0;
+    const loop = (now) => {
+      const k = 1 - Math.exp(-Math.min(0.1, prev ? (now - prev) / 1000 : 1 / 60) * 3.7); // time-based easing: same feel at any refresh rate
+      prev = now;
+      cur.x += (target.x - cur.x) * k;
+      cur.y += (target.y - cur.y) * k;
       root.setProperty('--cam-x', cur.x.toFixed(4));
       root.setProperty('--cam-y', cur.y.toFixed(4));
       if (Math.abs(target.x - cur.x) > 0.001 || Math.abs(target.y - cur.y) > 0.001) raf = requestAnimationFrame(loop);
-      else raf = 0;
+      else { raf = 0; prev = 0; }
     };
     const onMove = (e) => {
       target.x = (e.clientX / window.innerWidth) * 2 - 1;

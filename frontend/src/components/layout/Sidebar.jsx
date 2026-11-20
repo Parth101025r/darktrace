@@ -1,4 +1,4 @@
-﻿// Sidebar navigation
+// Sidebar navigation
 import { useApp } from '../../context/AppContext';
 import Icon from './Icon';
 import { CubeLogo } from '../effects/Interactions';

@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    3D backdrop, digital rain, interactive overlays, boot, command palette
    ========================================================================== */
 
@@ -62,17 +62,25 @@
   transform-origin: 50% 100%;
   transform: perspective(420px) rotateX(64deg) translate3d(calc(var(--cam-x, 0) * -70px), calc(var(--cam-y, 0) * 30px), 0)
     rotateZ(calc(var(--cam-x, 0) * -2deg));
+  -webkit-mask-image: linear-gradient(0deg, #000 10%, transparent 90%);
+  mask-image: linear-gradient(0deg, #000 10%, transparent 90%);
+  opacity: 0.55;
+  overflow: hidden;
+}
+/* the grid scrolls with a transform (GPU) instead of animating background-position (repaints the masked layer every frame) */
+.bd-floor::before {
+  content: '';
+  position: absolute;
+  inset: -70px 0 0 0;
   background-image:
     linear-gradient(rgba(53, 216, 239, 0.32) 1px, transparent 1px),
     linear-gradient(90deg, rgba(53, 216, 239, 0.22) 1px, transparent 1px);
   background-size: 70px 70px;
   animation: bd-floor 2.8s linear infinite;
-  -webkit-mask-image: linear-gradient(0deg, #000 10%, transparent 90%);
-  mask-image: linear-gradient(0deg, #000 10%, transparent 90%);
-  opacity: 0.55;
+  will-change: transform;
 }
 @keyframes bd-floor {
-  to { background-position: 0 70px, 0 0; }
+  to { transform: translate3d(0, 70px, 0); }
 }
 
 .bd-horizon {
@@ -422,9 +430,9 @@ kbd {
 .tilt {
   transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateZ(0);
   transition: transform 0.7s var(--ease), box-shadow 0.4s, border-color 0.3s;
-  will-change: transform;
 }
 .tilt.is-tilting {
+  will-change: transform;
   transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateZ(14px);
   transition: transform 0.15s ease-out, box-shadow 0.4s, border-color 0.3s;
   border-color: rgba(53, 216, 239, 0.22);
@@ -455,7 +463,8 @@ kbd {
   background: radial-gradient(260px circle at var(--gx, 50%) var(--gy, 50%), rgba(120, 240, 255, 0.85), transparent 60%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
   opacity: 0;
   transition: opacity 0.35s;
 }
@@ -728,4 +737,64 @@ kbd {
   .bd-floor,
   .bd-glow,
   .bd-scanlines::after { animation: none; }
+}
+
+/* Lite mode (switched on automatically by hooks/useAutoQuality.js on slow machines): freeze the animated backdrop layers */
+html.perf-lite .bd-glow,
+html.perf-lite .bd-floor::before,
+html.perf-lite .bd-scanlines::after { animation: none !important; }
+html.perf-lite .bd-scanlines::after { display: none; }
+html.perf-lite .tilt::after { display: none; }
+
+/* subtle particles */
+.bd-particles { position: absolute; inset: 0; }
+.bd-particles i {
+  position: absolute; bottom: -10px; border-radius: 50%;
+  background: var(--accent, #35d8ef); opacity: 0; box-shadow: 0 0 6px var(--accent, #35d8ef);
+  animation: bd-mote linear infinite;
+}
+@keyframes bd-mote {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  10% { opacity: .5; }
+  85% { opacity: .35; }
+  100% { transform: translate3d(var(--drift, 0), -105vh, 0); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .bd-particles i { animation: none; opacity: .18; bottom: auto; top: 50%; } }
+html.perf-lite .bd-particles { display: none; }
+
+/* Mobile/zoom resilience: keep the boot overlay inside the usable viewport. */
+.boot {
+  box-sizing: border-box;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-top: max(12px, env(safe-area-inset-top));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+.boot-inner {
+  min-width: 0;
+  max-width: 100%;
+}
+.boot-logo {
+  overflow-wrap: anywhere;
+  letter-spacing: clamp(0.06em, 2vw, 0.2em);
+}
+.boot-sub {
+  letter-spacing: clamp(0.06em, 1.2vw, 0.24em);
+  overflow-wrap: anywhere;
+}
+.boot-line { min-width: 0; }
+.boot-text { min-width: 0; }
+.boot-foot { gap: 12px; flex-wrap: wrap; }
+
+@media (max-width: 760px), (max-height: 560px) {
+  .boot { place-items: start center; }
+  .boot-inner { margin: auto 0; padding: 8px 0; }
+  .boot-logo { font-size: clamp(28px, 9vw, 42px); }
+  .boot-sub { margin-bottom: 16px; font-size: 10px; }
+  .boot-term { min-height: 0; font-size: clamp(10px, 3.2vw, 12px); line-height: 1.7; }
+  .boot-line { gap: 6px; }
+  .boot-bar { margin-top: 16px; }
+  .boot-foot { font-size: 10px; }
 }

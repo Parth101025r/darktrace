@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    DarkTrace — Base frontend: global theme, typography, page structure
    ========================================================================== */
 
@@ -8,6 +8,7 @@
   --bg-1: #060b10;
   --bg-2: #0a1219;
   --panel: rgba(10, 18, 26, 0.56);
+  --card-bg: rgba(10, 18, 26, 0.82); /* cards are opaque enough to read over the rain without a blur pass */
   --panel-solid: #0b141c;
   --panel-hover: rgba(14, 26, 36, 0.78);
   --border: rgba(120, 200, 220, 0.09);
@@ -183,12 +184,10 @@ button { font-family: inherit; }
 /* ---------- glass panel (base card; the UI kit builds on this) ---------- */
 .card {
   position: relative;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0) 40%), var(--panel);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0) 40%), var(--card-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 18px;
-  backdrop-filter: blur(14px) saturate(120%);
-  -webkit-backdrop-filter: blur(14px) saturate(120%);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 18px 40px -24px rgba(0, 0, 0, 0.9);
   transition: border-color 0.3s var(--ease), transform 0.35s var(--ease);
   min-width: 0;
@@ -427,3 +426,8 @@ button { font-family: inherit; }
     transition-duration: 0.001ms !important;
   }
 }
+
+/* smoother scrolling: eased anchor jumps, no bounce chain into the page, no layout shift when a scrollbar appears */
+html { scroll-behavior: smooth; scrollbar-gutter: stable; }
+body { overscroll-behavior: none; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

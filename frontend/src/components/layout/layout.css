@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    App shell: sidebar + topbar + content
    ========================================================================== */
 
@@ -22,6 +22,7 @@
   max-width: 1560px;
   margin: 0 auto;
   padding: 24px 28px 48px;
+  overflow-x: clip; /* page-entrance 3D transforms must never create a horizontal scrollbar */
 }
 
 /* ---------- Brand ---------- */
@@ -69,7 +70,6 @@
   padding: 18px 14px;
   background: linear-gradient(180deg, rgba(6, 12, 17, 0.92), rgba(4, 8, 12, 0.94));
   border-right: 1px solid var(--border);
-  backdrop-filter: blur(16px);
 }
 
 .sidebar::after {
@@ -202,9 +202,8 @@
   align-items: center;
   gap: 18px;
   padding: 0 28px;
-  background: rgba(4, 8, 12, 0.72);
+  background: rgba(4, 8, 12, 0.97); /* near opaque: there is no backdrop blur, so content must not show through */
   border-bottom: 1px solid var(--border);
-  backdrop-filter: blur(14px);
 }
 
 .crumbs {
@@ -250,6 +249,16 @@
   background: var(--low);
   color: var(--low);
   animation: pulse-dot 1.4s infinite;
+}
+.live-pill.is-off {
+  color: var(--text-dim);
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+.live-pill.is-off i {
+  background: var(--text-dim);
+  color: var(--text-dim);
+  animation: none;
 }
 
 .clock {
@@ -338,8 +347,7 @@
   display: flex;
   align-items: center;
   border-bottom: 1px solid var(--border);
-  background: rgba(3, 7, 10, 0.66);
-  backdrop-filter: blur(12px);
+  background: rgba(3, 7, 10, 0.97);
   font-size: 10.5px;
   letter-spacing: 0.08em;
   color: var(--muted);

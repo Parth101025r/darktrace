@@ -1,4 +1,4 @@
-﻿import { PageHeader } from './PageShell';
+import { PageHeader } from './PageShell';
 import ThreatBody from '../modules/ThreatIntelligence/ThreatIntelligence'; // Anshu
 
 export default function ThreatIntelligence() {

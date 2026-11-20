@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useId } from 'react';
+import { useEffect, useRef, useId } from 'react';
 import { createPortal } from 'react-dom';
 import './ui.css';
 
@@ -15,7 +15,9 @@ export default function Modal({ open, onClose, title, children, footer, size = '
   const lastFocus = useRef(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose; // always call the latest onClose without re-running the effect
+  useEffect(() => {
+    onCloseRef.current = onClose; // always call the latest onClose without re-running the effect
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -51,7 +53,10 @@ export default function Modal({ open, onClose, title, children, footer, size = '
     return () => {
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = prevOverflow;
-      lastFocus.current?.focus?.();
+      const target = lastFocus.current;
+      target?.focus?.();
+      // a backdrop mousedown blurs the page right after this cleanup runs, so restore focus once more
+      window.setTimeout(() => { if (document.activeElement === document.body) target?.focus?.(); }, 0);
     };
   }, [open]);
 

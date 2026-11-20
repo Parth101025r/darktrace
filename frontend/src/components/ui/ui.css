@@ -1,4 +1,4 @@
-﻿/* DarkTrace UI kit. Uses only theme variables from theme.css:
+/* DarkTrace UI kit. Uses only theme variables from theme.css:
    --bg-0 --bg-1 --bg-2 --border --text-1 --text-2 --accent --accent-2
    --sev-critical --sev-high --sev-medium --sev-low
    --radius --gap --fast --base --slow --font-ui --font-mono */
@@ -162,9 +162,9 @@
 .dt-tip:hover .dt-tip__bubble, .dt-tip:focus-within .dt-tip__bubble { display: block; animation: dt-tip-in var(--fast) ease; }
 @keyframes dt-tip-in { from { opacity: 0; } to { opacity: 1; } }
 .dt-tip:hover .dt-tip__bubble--top, .dt-tip:focus-within .dt-tip__bubble--top,
-.dt-tip:hover .dt-tip__bubble--bottom, .dt-tip:focus-within .dt-tip__bubble--bottom { transform: translate(-50%, 0); }
+.dt-tip:hover .dt-tip__bubble--bottom, .dt-tip:focus-within .dt-tip__bubble--bottom { transform: translate(calc(-50% + var(--dt-tip-shift, 0px)), 0); }
 .dt-tip:hover .dt-tip__bubble--left, .dt-tip:focus-within .dt-tip__bubble--left,
-.dt-tip:hover .dt-tip__bubble--right, .dt-tip:focus-within .dt-tip__bubble--right { transform: translate(0, -50%); }
+.dt-tip:hover .dt-tip__bubble--right, .dt-tip:focus-within .dt-tip__bubble--right { transform: translate(var(--dt-tip-shift, 0px), -50%); }
 
 /* ---------- Modal ---------- */
 .dt-modal__backdrop {
@@ -269,10 +269,11 @@
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--bg-2)), var(--bg-2)) padding-box,
     conic-gradient(from var(--dt-ang), transparent 0 62%, var(--accent) 82%, var(--accent-2) 92%, transparent 100%) border-box;
-  animation: dt-spin-border 5s linear infinite;
   box-shadow: 0 0 22px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 @keyframes dt-spin-border { to { --dt-ang: 360deg; } }
+.dt-card.dt-card--glow:hover, .dt-card.dt-card--glow:focus-within { animation: dt-spin-border 5s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .dt-card.dt-card--glow:hover, .dt-card.dt-card--glow:focus-within { animation: none; } }
 
 /* ---- Buttons: gradient + shine sweep ---- */
 .dt-btn { position: relative; overflow: hidden; }

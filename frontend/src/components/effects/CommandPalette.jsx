@@ -1,11 +1,29 @@
-﻿// Ctrl/⌘ + K command palette.
+// Ctrl/⌘ + K command palette.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import Icon from '../layout/Icon';
 
 export default function CommandPalette() {
+  const { paletteOpen, setPaletteOpen } = useApp();
+
+  // global shortcut
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setPaletteOpen]);
+
+  return paletteOpen ? <PaletteDialog /> : null;
+}
+
+function PaletteDialog() {
   const app = useApp();
-  const { paletteOpen, setPaletteOpen } = app;
+  const { setPaletteOpen } = app;
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const inputRef = useRef(null);
@@ -35,27 +53,17 @@ export default function CommandPalette() {
 
   const results = commands.filter((c) => c.label.toLowerCase().includes(q.trim().toLowerCase()));
 
-  // global shortcut
   useEffect(() => {
-    const onKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPaletteOpen((o) => !o);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const t = setTimeout(() => inputRef.current?.focus(), 30);
+    return () => clearTimeout(t);
+  }, []);
+
+  // Escape closes the palette even before the input has focus (or after focus moved elsewhere)
+  useEffect(() => {
+    const onEsc = (e) => { if (e.key === 'Escape') setPaletteOpen(false); };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
   }, [setPaletteOpen]);
-
-  useEffect(() => {
-    if (paletteOpen) {
-      setQ('');
-      setSel(0);
-      setTimeout(() => inputRef.current?.focus(), 30);
-    }
-  }, [paletteOpen]);
-
-  if (!paletteOpen) return null;
 
   const run = (c) => {
     setPaletteOpen(false);

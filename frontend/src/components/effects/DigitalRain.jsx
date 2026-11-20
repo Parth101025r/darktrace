@@ -1,4 +1,4 @@
-﻿// Hacker-style digital rain: every column spells D-A-R-K-T-R-A-C-E top to bottom,
+// Hacker-style digital rain: every column spells D-A-R-K-T-R-A-C-E top to bottom,
 // in three depth layers on a canvas.
 // - far / mid / near layers differ in size, speed and brightness (depth)
 // - glyphs near the cursor light up; clicks send a shockwave through the rain
@@ -33,7 +33,7 @@ export default function DigitalRain({ enabled }) {
     const canvas = ref.current;
     const ctx = canvas.getContext('2d');
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const dpr = 1; // glyph rain does not need hi-dpi; this cuts the pixels filled per frame by up to 2.25x
     let w = 0;
     let h = 0;
     let layers = [];
@@ -43,7 +43,8 @@ export default function DigitalRain({ enabled }) {
     const mouse = { x: -999, y: -999 };
     const ripples = [];
     let alertUntil = 0;
-    let crawling = false;
+    let crawling = !!eventBus.last('crawler')?.active; // pick up the current state if mounted later
+    let parallax = '';
 
     const build = () => {
       w = canvas.clientWidth;
@@ -70,10 +71,14 @@ export default function DigitalRain({ enabled }) {
       last = now;
       acc += dt;
       if (!reduce) raf = requestAnimationFrame(draw);
-      if (acc < 1 / 30) return; // ~30fps is plenty for rain
+      if (acc < 1 / 30 - 0.004) return; // ~30fps is plenty for rain. The 4 ms margin keeps it on every 2nd frame at 60 Hz (a hard 1/30 sometimes skipped to every 3rd frame and made the rain flicker)
       const step = acc;
       acc = 0;
 
+      if (parallax) {
+        canvas.style.transform = parallax; // applied here (30 fps) instead of on every pointermove
+        parallax = '';
+      }
       const alert = now < alertUntil;
       const speedMul = alert ? 2.4 : crawling ? 1.6 : 1;
 
@@ -129,10 +134,14 @@ export default function DigitalRain({ enabled }) {
       // subtle parallax: the rain sits deeper than the UI
       const px = (e.clientX / window.innerWidth - 0.5) * -14;
       const py = (e.clientY / window.innerHeight - 0.5) * -10;
-      canvas.style.transform = `translate3d(${px}px, ${py}px, 0)`;
+      parallax = `translate3d(${px}px, ${py}px, 0)`;
     };
     const onDown = (e) => ripples.push({ x: e.clientX, y: e.clientY, age: 0 });
-    const onResize = () => build();
+    let resizeT = 0;
+    const onResize = () => {
+      clearTimeout(resizeT);
+      resizeT = setTimeout(build, 150); // rebuild once after resizing stops
+    };
     const off = eventBus.on(({ type, payload }) => {
       if (type === 'critical') alertUntil = performance.now() + 2600;
       if (type === 'crawler') crawling = !!payload?.active;
@@ -157,6 +166,7 @@ export default function DigitalRain({ enabled }) {
     document.addEventListener('visibilitychange', onVis);
     return () => {
       cancelAnimationFrame(raf);
+      clearTimeout(resizeT);
       off();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerdown', onDown);

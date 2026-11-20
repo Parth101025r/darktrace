@@ -1,4 +1,4 @@
-﻿// Terminal-style boot sequence shown on first load (click / any key skips).
+// Terminal-style boot sequence shown on first load (click / any key skips).
 import { useEffect, useState } from 'react';
 
 const LINES = [
@@ -10,7 +10,7 @@ const LINES = [
   ['Spinning up global threat network', 'ONLINE'],
 ];
 
-const STEP = 260;
+const STEP = 140; // ms per boot line (was 260: the intro took ~2.9 s on every first visit)
 
 export default function BootSequence({ onDone }) {
   const [shown, setShown] = useState(0);
@@ -22,12 +22,12 @@ export default function BootSequence({ onDone }) {
       onDone();
       return undefined;
     }
-    const timers = LINES.map((_, i) => setTimeout(() => setShown(i + 1), 250 + i * STEP));
-    timers.push(setTimeout(() => setLeaving(true), 250 + LINES.length * STEP + 450));
-    timers.push(setTimeout(onDone, 250 + LINES.length * STEP + 1050));
+    const timers = LINES.map((_, i) => setTimeout(() => setShown(i + 1), 150 + i * STEP));
+    timers.push(setTimeout(() => setLeaving(true), 150 + LINES.length * STEP + 250));
+    timers.push(setTimeout(onDone, 150 + LINES.length * STEP + 600));
     const skip = () => {
       setLeaving(true);
-      timers.push(setTimeout(onDone, 450));
+      timers.push(setTimeout(onDone, 300));
     };
     window.addEventListener('keydown', skip, { once: true });
     window.addEventListener('pointerdown', skip, { once: true });

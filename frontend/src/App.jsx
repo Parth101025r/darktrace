@@ -1,12 +1,14 @@
-﻿import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { CrawlerProvider } from './context/CrawlerContext';
 import Sidebar from './components/layout/Sidebar';
 import Topbar from './components/layout/Topbar';
 import { Backdrop, CursorLight, ClickRings, AlertOverlay } from './components/effects/Backdrop';
 import { TargetLock, useMagnetic, useCameraParallax } from './components/effects/Interactions';
+import { useAutoQuality } from './hooks/useAutoQuality';
 import BootSequence from './components/effects/BootSequence';
 import CommandPalette from './components/effects/CommandPalette';
-import Spider3D from './components/spider/Spider3D';
+import PerfOverlay from './components/effects/PerfOverlay';
 import CommandCenter from './pages/CommandCenter';
 import DarkWebCrawler from './pages/DarkWebCrawler';
 import ThreatIntelligence from './pages/ThreatIntelligence';
@@ -28,31 +30,32 @@ function seenBoot() {
 }
 
 function Shell() {
-  const { activeTab, setActiveTab, rainEnabled, paletteOpen, bootKey, crawlerActive } = useApp();
+  const { activeTab, setActiveTab, rainEnabled, setRainEnabled, paletteOpen, bootKey } = useApp();
   const Page = PAGES[activeTab];
-  const [booting, setBooting] = useState(() => !seenBoot());
+  // boot shows until doneKey catches up with bootKey (replaying the boot bumps bootKey)
+  const [doneKey, setDoneKey] = useState(() => (seenBoot() ? 0 : -1));
+  const booting = doneKey !== bootKey;
 
   useMagnetic();
   useCameraParallax();
-
-  useEffect(() => {
-    if (bootKey > 0) setBooting(true);
-  }, [bootKey]);
+  const goLite = useCallback(() => setRainEnabled(false), [setRainEnabled]);
+  useAutoQuality(!booting, goLite);
 
   const bootDone = useCallback(() => {
-    setBooting(false);
+    setDoneKey(bootKey);
     try {
       sessionStorage.setItem('dt-booted', '1');
     } catch {
-      /* storage unavailable — boot will just show again next time */
+      /* storage unavailable: boot will just show again next time */
     }
-  }, []);
+  }, [bootKey]);
 
-  // 1 / 2 / 3 switch tabs (ignored while typing)
+  // 1 / 2 / 3 switch tabs (ignored while typing or while any dialog is open)
   useEffect(() => {
     const onKey = (e) => {
       if (paletteOpen || e.ctrlKey || e.metaKey || e.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       if (TAB_KEYS[e.key]) setActiveTab(TAB_KEYS[e.key]);
     };
     window.addEventListener('keydown', onKey);
@@ -70,15 +73,7 @@ function Shell() {
           <Page key={activeTab} />
         </main>
       </div>
-      {/* Khaleel's spider slot: 3D spider. Crawler tab: patrols the screen edge while crawling, idle otherwise.
-          Other tabs: always walking and follows the cursor. */}
-      {!booting && (
-        <Spider3D
-          state={activeTab !== 'crawler' || crawlerActive ? 'walking' : 'idle'}
-          path={activeTab === 'crawler' ? 'perimeter' : 'panels'}
-          size={window.innerWidth < 700 ? 10 : 20} /* px per world unit = spider size */
-        />
-      )}
+      <PerfOverlay />
       <TargetLock />
       <ClickRings />
       <AlertOverlay />
@@ -90,8 +85,10 @@ function Shell() {
 
 export default function App() {
   return (
-    <AppProvider>
-      <Shell />
-    </AppProvider>
+    <CrawlerProvider>
+      <AppProvider>
+        <Shell />
+      </AppProvider>
+    </CrawlerProvider>
   );
 }

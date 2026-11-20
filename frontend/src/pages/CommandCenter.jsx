@@ -1,11 +1,11 @@
-﻿import { useApp } from '../context/AppContext';
+import { useApp } from '../context/AppContext';
 import Icon from '../components/layout/Icon';
 import Globe from '../components/effects/Globe';
 import { PageHeader } from './PageShell';
 import CommandCenterBody from '../modules/CommandCenter/CommandCenter';
 
 function NetworkHero() {
-  const { setActiveTab, crawlerActive, setCrawlerActive } = useApp();
+  const { setActiveTab, crawlerActive, crawlerStatus, setCrawlerActive } = useApp();
   return (
     <section className="card hero">
       <div className="hero-copy">
@@ -24,7 +24,7 @@ function NetworkHero() {
             <b>12</b> Tor circuits
           </span>
           <span className={crawlerActive ? 'is-live' : ''}>
-            <b>{crawlerActive ? 'LIVE' : 'IDLE'}</b> crawler
+            <b>{crawlerActive ? 'LIVE' : crawlerStatus.toUpperCase()}</b> crawler
           </span>
         </div>
         <div className="hero-actions">

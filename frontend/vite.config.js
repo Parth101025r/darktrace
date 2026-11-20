@@ -1,20 +1,12 @@
-﻿import { defineConfig } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { viteSingleFile } from 'vite-plugin-singlefile';
+import inlineEverything from './vite-inline-plugin.js';
 // npm run build        -> dist/
 // npm run build:single -> dist-single/index.html (everything in ONE file)
 export default defineConfig(({ mode }) => ({
   base: './',
-  plugins: [react(), ...(mode === 'single' ? [viteSingleFile()] : [])],
-  server: {
-    port: 5173,
-    open: true,
-    proxy: {
-      // login service (port 8001): /login-api/api/v1/auth/login -> :8001/api/v1/auth/login
-      '/login-api': { target: 'http://localhost:8001', changeOrigin: true, rewrite: (p) => p.replace(/^\/login-api/, '') },
-      // main backend (port 8000)
-      '/api': { target: 'http://localhost:8000', changeOrigin: true },
-    },
-  },
-  build: mode === 'single' ? { outDir: 'dist-single' } : {},
+  plugins: [react(), ...(mode === 'single' ? [inlineEverything()] : [])],
+  server: { port: 5173, open: true, host: true },
+  test: { environment: 'jsdom', include: ['src/**/*.test.{js,jsx}'], globals: true, restoreMocks: true },
+  build: { chunkSizeWarningLimit: 650, ...(mode === 'single' ? { outDir: 'dist-single' } : {}) },
 }));

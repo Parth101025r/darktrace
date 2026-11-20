@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import './ui.css';
 
 const prefersReducedMotion = () =>
@@ -14,7 +14,7 @@ function useCountUp(to, ms = 800) {
   const current = useRef(n);
   useEffect(() => {
     if (typeof to !== 'number') return undefined;
-    if (prefersReducedMotion()) { current.current = to; setN(to); return undefined; }
+    if (prefersReducedMotion()) return undefined; // shown directly below
     const from = current.current;
     if (from === to) return undefined;
     let raf; let t0 = null; // t0 is the first frame's own timestamp, so the clocks never disagree
@@ -29,7 +29,7 @@ function useCountUp(to, ms = 800) {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [to, ms]);
-  return n;
+  return typeof to === 'number' && prefersReducedMotion() ? to : n;
 }
 
 function Sparkline({ data }) {

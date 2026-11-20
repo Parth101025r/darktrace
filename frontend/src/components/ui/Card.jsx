@@ -1,4 +1,4 @@
-﻿import './ui.css';
+import './ui.css';
 
 // Elements inside a card that handle their own click/keyboard input.
 const INTERACTIVE = 'button, a, input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])';

@@ -1,141 +1,21 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom"; // INTEGRATION
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { Modal } from "../../components/ui";
+import { useFleet, useThreats } from "../../context/CrawlerContext";
+import { useThreatSeries } from "../../hooks/useLiveCharts";
+import { timeAgo, useMinute } from "../../mock/timeline";
 import "./ThreatIntelligence.css";
-import { getAlerts, alertToThreat } from "../../api"; // BACKEND
-import { useToast } from "../../components/ui"; // BACKEND
 
-const initialThreats = [
-  {
-    id: 1,
-    name: "BlackCat Ransomware Infrastructure",
-    severity: "Critical",
-    ioc: "abcxyz.onion",
-    type: "Domain",
-    source: "Dark Web Crawler",
-    detected: "5 min ago",
-    detectedAt: "2026-10-05T14:25:00",
-    status: "Active",
-    description:
-      "Ransomware-related infrastructure was detected on the dark web. The domain appears to advertise access to compromised enterprise networks.",
-  },
-  {
-    id: 2,
-    name: "Credential Harvesting Server",
-    severity: "High",
-    ioc: "185.220.101.42",
-    type: "IP",
-    source: "Threat Feed Alpha",
-    detected: "40 min ago",
-    detectedAt: "2026-10-05T13:50:00",
-    status: "Investigating",
-    description:
-      "This IP address has been associated with credential harvesting pages and repeated authentication attacks.",
-  },
-  {
-    id: 3,
-    name: "Stealer Malware Payload",
-    severity: "High",
-    ioc: "9f3a7c2d8e1b4a6f",
-    type: "Hash",
-    source: "Malware Bazaar",
-    detected: "1 hr ago",
-    detectedAt: "2026-10-05T12:35:00",
-    status: "Active",
-    description:
-      "The file hash matches a known information-stealing malware sample targeting browser credentials.",
-  },
-  {
-    id: 4,
-    name: "Phishing Campaign Landing Page",
-    severity: "Medium",
-    ioc: "secure-login-check.com",
-    type: "URL",
-    source: "OpenCTI",
-    detected: "2 hrs ago",
-    detectedAt: "2026-10-05T11:20:00",
-    status: "Monitoring",
-    description:
-      "A phishing page impersonating an enterprise login portal was identified and added to monitoring.",
-  },
-  {
-    id: 5,
-    name: "Botnet Command Server",
-    severity: "Critical",
-    ioc: "91.214.124.77",
-    type: "IP",
-    source: "Dark Web Crawler",
-    detected: "3 hrs ago",
-    detectedAt: "2026-10-05T10:45:00",
-    status: "Active",
-    description:
-      "The address is linked to command-and-control traffic from a distributed botnet cluster.",
-  },
-  {
-    id: 6,
-    name: "Suspicious Exfiltration Domain",
-    severity: "Medium",
-    ioc: "upload-node.net",
-    type: "Domain",
-    source: "Threat Feed Alpha",
-    detected: "4 hrs ago",
-    detectedAt: "2026-10-05T09:30:00",
-    status: "Investigating",
-    description:
-      "The domain appears to receive compressed archives uploaded from compromised hosts.",
-  },
-  {
-    id: 7,
-    name: "Remote Access Trojan Sample",
-    severity: "High",
-    ioc: "4c7d1a9ef02b8c11",
-    type: "Hash",
-    source: "VirusTotal",
-    detected: "16 hrs ago",
-    detectedAt: "2026-10-04T22:10:00",
-    status: "Active",
-    description:
-      "A remote access trojan sample was detected with capabilities for persistence and remote command execution.",
-  },
-  {
-    id: 8,
-    name: "Tracking Domain",
-    severity: "Low",
-    ioc: "cdn-statistics.org",
-    type: "Domain",
-    source: "OpenCTI",
-    detected: "19 hrs ago",
-    detectedAt: "2026-10-04T19:40:00",
-    status: "Monitoring",
-    description:
-      "The domain has weak indicators of malicious tracking activity and requires additional observation.",
-  },
-  {
-    id: 9,
-    name: "Malicious Redirect Chain",
-    severity: "Medium",
-    ioc: "hxxps://redirect-check[.]site/a4",
-    type: "URL",
-    source: "URLhaus",
-    detected: "22 hrs ago",
-    detectedAt: "2026-10-04T16:15:00",
-    status: "Resolved",
-    description:
-      "A redirect chain was found leading users from an advertising page to a malware distribution site.",
-  },
-  {
-    id: 10,
-    name: "Known Exploit Delivery Host",
-    severity: "Critical",
-    ioc: "103.76.12.19",
-    type: "IP",
-    source: "Threat Feed Alpha",
-    detected: "1 day ago",
-    detectedAt: "2026-10-04T12:00:00",
-    status: "Active",
-    description:
-      "The host has delivered exploit kits targeting unpatched web applications.",
-  },
-];
+// Uses only the Clipboard API, so the browser's clipboard permission is respected:
+// permission off, or an insecure (non-HTTPS) page -> it throws/is missing -> returns false -> "COPY FAILED".
+async function copyText(text) {
+  if (!window.isSecureContext || !navigator.clipboard?.writeText) return false;
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false; // permission denied or the document is not focused
+  }
+}
 
 const severityOrder = {
   Critical: 4,
@@ -144,23 +24,23 @@ const severityOrder = {
   Low: 1,
 };
 
-const trendHeights = {
-  total: [35, 64, 43, 78, 52, 92, 68],
-  critical: [78, 44, 88, 53, 76, 38, 69],
-  high: [38, 49, 63, 86, 73, 82, 94],
-  medium: [90, 72, 55, 42, 61, 49, 35],
-  low: [42, 58, 39, 69, 47, 62, 54],
-};
+// "5 min ago" that keeps counting while the app is open (one shared minute clock, see mock/timeline.js)
+function TimeAgo({ at }) {
+  const minute = useMinute();
+  return <span>{timeAgo(minute - Date.parse(at))}</span>;
+}
 
-function Sparkline({ variant }) {
+// Bars for the last 24 h in 8 buckets of 3 h. Heights are relative to the busiest bucket of that series.
+const Sparkline = memo(function Sparkline({ variant, values }) {
+  const max = Math.max(...values, 1);
   return (
     <div className={`stat-sparkline trend-${variant}`} aria-hidden="true">
-      {trendHeights[variant].map((height, index) => (
-        <span key={`${variant}-${index}`} style={{ height: `${height}%` }} />
+      {values.map((v, index) => (
+        <span key={`${variant}-${index}`} style={{ height: `${Math.max(6, (v / max) * 100)}%` }} />
       ))}
     </div>
   );
-}
+});
 
 function SeverityBadge({ severity }) {
   return (
@@ -171,7 +51,7 @@ function SeverityBadge({ severity }) {
   );
 }
 
-function ThreatCard({ threat, onSelect }) {
+const ThreatCard = memo(function ThreatCard({ threat, onSelect }) {
   return (
     <button
       type="button"
@@ -201,25 +81,27 @@ function ThreatCard({ threat, onSelect }) {
 
         <div>
           <small>Detected</small>
-          <span>{threat.detected}</span>
+          <TimeAgo at={threat.detectedAt} />
         </div>
       </div>
 
       <span className="card-arrow">↗</span>
     </button>
   );
-}
+});
 
-function ThreatActivityChart({ threats }) {
-  const now = Date.now();
-  const values = Array(12).fill(0);
-  threats.forEach((threat) => {
-    const ageHours = (now - new Date(threat.detectedAt).getTime()) / (60 * 60 * 1000);
-    if (Number.isFinite(ageHours) && ageHours >= 0 && ageHours < 24) values[11 - Math.floor(ageHours / 2)] += 1;
-  });
-  const maxValue = Math.max(...values, 1);
+const niceMax = (v) => {
+  if (v <= 4) return 4;
+  const pow = 10 ** Math.floor(Math.log10(v));
+  const m = Math.ceil(v / pow) * pow;
+  return m % 2 ? m + 1 : m; // even, so the middle axis label is a whole number
+};
+
+const ThreatActivityChart = memo(function ThreatActivityChart({ criticalCount, total, values }) {
+  const maxValue = niceMax(Math.max(...values, 1));
   const chartWidth = 600;
   const chartHeight = 180;
+  const hoursAgo = (i) => ((values.length - 1 - i) * 24) / values.length; // point i = the bucket that ends this many hours ago
 
   const linePoints = values
     .map((value, index) => {
@@ -230,10 +112,6 @@ function ThreatActivityChart({ threats }) {
     .join(" ");
 
   const areaPoints = `0,${chartHeight} ${linePoints} ${chartWidth},${chartHeight}`;
-
-  const criticalCount = threats.filter(
-    (threat) => threat.severity === "Critical"
-  ).length;
 
   return (
     <section
@@ -247,16 +125,16 @@ function ThreatActivityChart({ threats }) {
         </div>
 
         <div className="activity-summary">
-          <span>{threats.length} indicators</span>
+          <span>{total} indicators</span>
           <span>{criticalCount} critical</span>
         </div>
       </div>
 
       <div className="activity-chart">
         <div className="activity-y-axis">
-          <span>HIGH</span>
-          <span>MED</span>
-          <span>LOW</span>
+          <span>{maxValue}</span>
+          <span>{maxValue / 2}</span>
+          <span>0</span>
         </div>
 
         <div className="activity-plot">
@@ -269,7 +147,7 @@ function ThreatActivityChart({ threats }) {
             viewBox={`0 0 ${chartWidth} ${chartHeight}`}
             preserveAspectRatio="none"
             role="img"
-            aria-label="Threat activity trend"
+            aria-label={`Threat activity trend, ${total} indicators`}
           >
             <defs>
               <linearGradient id="activityFill" x1="0" x2="0" y1="0" y2="1">
@@ -294,7 +172,7 @@ function ThreatActivityChart({ threats }) {
 
               return (
                 <circle
-                  key={`${value}-${index}`}
+                  key={index}
                   cx={x}
                   cy={y}
                   r="3"
@@ -307,198 +185,143 @@ function ThreatActivityChart({ threats }) {
             })}
           </svg>
 
-          <div className="activity-x-axis">
-            <span>00</span>
-            <span>04</span>
-            <span>08</span>
-            <span>12</span>
-            <span>16</span>
-            <span>20</span>
-            <span>24</span>
+          <div className="activity-x-axis" aria-label="Time scale">
+            {[...new Set([0, Math.round((values.length - 1) / 3), Math.round(2 * (values.length - 1) / 3), values.length - 1])].map((i) => {
+              const frac = values.length > 1 ? i / (values.length - 1) : 0;
+              const edge = i === 0 ? "start" : i === values.length - 1 ? "end" : "middle";
+              const align = edge === "start" ? "translateX(0)" : edge === "end" ? "translateX(-100%)" : "translateX(-50%)";
+              return (
+                <span
+                  key={i}
+                  className={`activity-x-axis__tick activity-x-axis__tick--${edge}`}
+                  style={{ left: `${frac * 100}%`, transform: align }}
+                >
+                  {i === values.length - 1 ? "now" : `-${Math.round(hoursAgo(i))}h`}
+                </span>
+              );
+            })}
           </div>
         </div>
       </div>
     </section>
   );
+});
+
+// Uses the shared <Modal> (focus trap, Esc, backdrop click, scroll lock, portal to <body>)
+const filterStore = { search: "", severity: "All", type: "All", source: "All", sort: "Newest" };
+function usePersistedFilter(key) {
+  const [value, setValue] = useState(filterStore[key]);
+  const update = useCallback(
+    (next) => {
+      filterStore[key] = next;
+      setValue(next);
+    },
+    [key]
+  );
+  return [value, update];
 }
 
-function ThreatDetails({
-  threat,
-  onClose,
-  onReviewed,
-  copied,
-  onCopy,
-}) {
-  if (!threat) {
-    return null;
-  }
-
-  const isReviewed = threat.status === "Reviewed";
-
-  /* INTEGRATION: portal to <body> (base README rule 2: perspective/backdrop-filter trap position:fixed) */
-  return createPortal(
-    <div className="modal-backdrop" onClick={onClose}>
-      <aside
-        className="details-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="details-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="details-header">
-          <div>
-            <p className="eyebrow">THREAT DETAILS</p>
-            <h2 id="details-title">{threat.name}</h2>
-          </div>
-
+function ThreatDetails({ threat, onClose, onReviewed, copied, onCopy }) {
+  const isReviewed = threat?.status === "Reviewed";
+  return (
+    <Modal
+      open={Boolean(threat)}
+      onClose={onClose}
+      size="md"
+      title={threat?.name}
+      footer={
+        threat && (
           <button
             type="button"
-            className="close-button"
-            onClick={onClose}
-            aria-label="Close threat details"
+            className={`review-button ${isReviewed ? "is-reviewed" : ""}`}
+            disabled={isReviewed}
+            onClick={() => onReviewed(threat.id)}
           >
-            ×
+            {isReviewed ? "Reviewed" : "Mark as Reviewed"}
           </button>
-        </div>
+        )
+      }
+    >
+      {threat && (
+        <>
+          <p className="eyebrow">THREAT DETAILS</p>
+          <div className="details-badges">
+            <SeverityBadge severity={threat.severity} />
+            <span className={`status-badge ${isReviewed ? "reviewed" : ""}`}>{threat.status}</span>
+          </div>
 
-        <div className="details-badges">
-          <SeverityBadge severity={threat.severity} />
-          <span className={`status-badge ${isReviewed ? "reviewed" : ""}`}>
-            {threat.status}
-          </span>
-        </div>
-
-        <div className="details-grid">
-          <div className="ioc-detail">
-            <small>IOC</small>
-
-            <div className="ioc-copy-row">
-              <code>{threat.ioc}</code>
-
-              <button
-                type="button"
-                className="copy-button"
-                onClick={() => onCopy(threat.ioc)}
-              >
-                {copied === threat.ioc ? "COPIED" : "COPY"}
-              </button>
+          <div className="details-grid">
+            <div className="ioc-detail">
+              <small>IOC</small>
+              <div className="ioc-copy-row">
+                <code>{threat.ioc}</code>
+                <button type="button" className="copy-button" onClick={() => onCopy(threat.ioc)}>
+                  {copied === threat.ioc ? "COPIED" : copied === `failed:${threat.ioc}` ? "COPY FAILED" : "COPY"}
+                </button>
+              </div>
+            </div>
+            <div>
+              <small>IOC Type</small>
+              <span>{threat.type}</span>
+            </div>
+            <div>
+              <small>Source</small>
+              <span>{threat.source}</span>
+            </div>
+            <div>
+              <small>Detection Time</small>
+              <TimeAgo at={threat.detectedAt} />
             </div>
           </div>
 
-          <div>
-            <small>IOC Type</small>
-            <span>{threat.type}</span>
+          <div className="description-box">
+            <small>Description</small>
+            <p>{threat.description}</p>
           </div>
-
-          <div>
-            <small>Source</small>
-            <span>{threat.source}</span>
-          </div>
-
-          <div>
-            <small>Detection Time</small>
-            <span>{threat.detected}</span>
-          </div>
-        </div>
-
-        <div className="description-box">
-          <small>Description</small>
-          <p>{threat.description}</p>
-        </div>
-
-        <button
-          type="button"
-          className={`review-button ${isReviewed ? "is-reviewed" : ""}`}
-          disabled={isReviewed}
-          onClick={() => onReviewed(threat.id)}
-          title="Alert review updates are stored in this browser session until a backend endpoint is available"
-        >
-          {isReviewed ? "Reviewed locally" : "Mark reviewed locally"}
-        </button>
-      </aside>
-    </div>,
-    document.body
+        </>
+      )}
+    </Modal>
   );
 }
 
-export default function ThreatIntelligence() {
-  const toast = useToast();
-  const [threats, setThreats] = useState([]);
-  const [loadError, setLoadError] = useState(false);
-  const reviewedIds = useRef(new Set()); // keeps "Reviewed" across refreshes
-
-  // BACKEND: load alerts from GET /api/v1/alerts, refresh every 30 s.
+// "Last update: N sec ago". Lives in its own component so the 1 s tick no longer re-renders the whole page.
+// The parent re-keys it whenever the threat list changes, which restarts the count.
+function LastUpdate() {
+  const [born] = useState(() => Date.now());
+  const [now, setNow] = useState(born);
   useEffect(() => {
-    let alive = true;
-    let warned = false;
-    const load = async () => {
-      try {
-        const data = await getAlerts();
-        if (!alive) return;
-        setThreats(
-          data.map(alertToThreat).map((t) =>
-            reviewedIds.current.has(t.id) ? { ...t, status: "Reviewed" } : t
-          )
-        );
-        setLoadError(false);
-        setLastUpdate(0);
-      } catch {
-        if (!alive) return;
-        setThreats([]);
-        setLoadError(true);
-        if (!warned) {
-          warned = true;
-          toast.warning("Backend unreachable - no alert data to display");
-        }
-      }
-    };
-    load();
-    const timer = window.setInterval(load, 30000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const [search, setSearch] = useState("");
-  const [severity, setSeverity] = useState("All");
-  const [type, setType] = useState("All");
-  const [source, setSource] = useState("All");
-  const [sort, setSort] = useState("Newest");
-  const [selectedThreat, setSelectedThreat] = useState(null);
-  const [copied, setCopied] = useState("");
-  const [lastUpdate, setLastUpdate] = useState(0);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setLastUpdate((value) => value + 1);
-    }, 1000);
-
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+  return <small>Last update: {Math.floor((now - born) / 1000)} sec ago</small>;
+}
 
-  useEffect(() => {
-    if (!selectedThreat) {
-      return;
-    }
+export default function ThreatIntelligence() {
+  const { threats, markReviewed, sev, totalThreats } = useThreats(); // shared with the Command Center
+  // filters live in a module-level store so they survive switching tabs (the page remounts on every tab change)
+  const [search, setSearch] = usePersistedFilter("search");
+  const [severity, setSeverity] = usePersistedFilter("severity");
+  const [type, setType] = usePersistedFilter("type");
+  const [source, setSource] = usePersistedFilter("source");
+  const [sort, setSort] = usePersistedFilter("sort");
+  const { status: fleetStatus } = useFleet();
+  const [selectedId, setSelectedId] = useState(null);
+  const [copied, setCopied] = useState("");
 
-    const currentThreat = threats.find(
-      (threat) => threat.id === selectedThreat.id
-    );
-
-    setSelectedThreat(currentThreat || null);
-  }, [threats, selectedThreat]);
+  // always show the live version of the selected threat (e.g. after "Mark as Reviewed")
+  const selectedThreat = useMemo(
+    () => threats.find((threat) => threat.id === selectedId) || null,
+    [threats, selectedId]
+  );
+  const selectThreat = useCallback((threat) => setSelectedId(threat.id), []);
+  const closeDetails = useCallback(() => setSelectedId(null), []);
 
   const sources = [...new Set(threats.map((threat) => threat.source))];
-  const types = [...new Set(threats.map((threat) => threat.type))];
 
-  const counts = {
-    total: threats.length,
-    critical: threats.filter((threat) => threat.severity === "Critical").length,
-    high: threats.filter((threat) => threat.severity === "High").length,
-    medium: threats.filter((threat) => threat.severity === "Medium").length,
-    low: threats.filter((threat) => threat.severity === "Low").length,
-  };
+  // same totals as the Command Center (they include older threats that rolled out of the visible list)
+  const counts = { total: totalThreats, ...sev };
+  const series = useThreatSeries(12);
+  const sparks = useThreatSeries(8);
 
   const visibleThreats = useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase();
@@ -510,6 +333,7 @@ export default function ThreatIntelligence() {
         threat.source,
         threat.type,
         threat.status,
+        threat.severity,
       ]
         .join(" ")
         .toLowerCase();
@@ -541,25 +365,15 @@ export default function ThreatIntelligence() {
   }, [search, severity, type, source, sort, threats]);
 
   const handleCopy = async (ioc) => {
-    try {
-      await navigator.clipboard.writeText(ioc);
-      setCopied(ioc);
-      window.setTimeout(() => setCopied(""), 1400);
-    } catch {
-      setCopied("");
-    }
-  };
-
-  const handleReviewed = (threatId) => {
-    reviewedIds.current.add(threatId);
-    setThreats((currentThreats) =>
-      currentThreats.map((threat) =>
-        threat.id === threatId
-          ? { ...threat, status: "Reviewed" }
-          : threat
-      )
-    );
-  };
+  const ok = await copyText(ioc);
+  if (ok) {
+    setCopied(ioc);
+    window.setTimeout(() => setCopied(""), 1400);
+  } else {
+    setCopied(`failed:${ioc}`);
+    window.setTimeout(() => setCopied(""), 2200);
+  }
+ };
 
   const resetFilters = () => {
     setSearch("");
@@ -570,20 +384,14 @@ export default function ThreatIntelligence() {
   };
 
   return (
-    <main className="threat-page">
+    <div className="threat-page">
       <header className="threat-header">
-        <div>
-          <p className="eyebrow">DARKTRACE / INTELLIGENCE</p>
-          <h1>Threat Intelligence</h1>
-          <p>Monitor and investigate collected threat indicators.</p>
-        </div>
-
         <div className="live-monitoring">
-          <span className="live-status">
+          <span className={`live-status ${fleetStatus === "running" ? "" : "is-off"}`}>
             <span className="live-dot" />
-            {loadError ? "OFFLINE" : "LIVE"}
+            {fleetStatus === "running" ? "LIVE" : fleetStatus.toUpperCase()}
           </span>
-          <small>{loadError ? "Backend unavailable" : `Last update: ${lastUpdate} sec ago`}</small>
+          <LastUpdate key={totalThreats} />
         </div>
       </header>
 
@@ -591,31 +399,31 @@ export default function ThreatIntelligence() {
         <div className="stat-card total">
           <span>Total threats</span>
           <strong>{counts.total}</strong>
-          <Sparkline variant="total" />
+          <Sparkline variant="total" values={sparks.total8} />
         </div>
 
         <div className="stat-card critical">
           <span>Critical</span>
           <strong>{counts.critical}</strong>
-          <Sparkline variant="critical" />
+          <Sparkline variant="critical" values={sparks.bySeverity.critical} />
         </div>
 
         <div className="stat-card high">
           <span>High</span>
           <strong>{counts.high}</strong>
-          <Sparkline variant="high" />
+          <Sparkline variant="high" values={sparks.bySeverity.high} />
         </div>
 
         <div className="stat-card medium">
           <span>Medium</span>
           <strong>{counts.medium}</strong>
-          <Sparkline variant="medium" />
+          <Sparkline variant="medium" values={sparks.bySeverity.medium} />
         </div>
 
         <div className="stat-card low">
           <span>Low</span>
           <strong>{counts.low}</strong>
-          <Sparkline variant="low" />
+          <Sparkline variant="low" values={sparks.bySeverity.low} />
         </div>
       </section>
 
@@ -624,6 +432,7 @@ export default function ThreatIntelligence() {
           <span>⌕</span>
           <input
             type="search"
+            name="threat-search"
             placeholder="Search threat, IOC or source..."
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -634,6 +443,7 @@ export default function ThreatIntelligence() {
           value={severity}
           onChange={(event) => setSeverity(event.target.value)}
           aria-label="Filter by severity"
+          name="filter-severity"
         >
           <option value="All">Severity: All</option>
           <option value="Critical">Severity: Critical</option>
@@ -646,17 +456,21 @@ export default function ThreatIntelligence() {
           value={type}
           onChange={(event) => setType(event.target.value)}
           aria-label="Filter by IOC type"
+          name="filter-type"
         >
           <option value="All">Type: All</option>
-          {types.map((item) => (
-            <option key={item} value={item}>Type: {item}</option>
-          ))}
+          <option value="IP">Type: IP</option>
+          <option value="Domain">Type: Domain</option>
+          <option value="Hash">Type: Hash</option>
+          <option value="URL">Type: URL</option>
+          <option value="Email">Type: Email</option>
         </select>
 
         <select
           value={source}
           onChange={(event) => setSource(event.target.value)}
           aria-label="Filter by source"
+          name="filter-source"
         >
           <option value="All">Source: All</option>
           {sources.map((item) => (
@@ -670,6 +484,7 @@ export default function ThreatIntelligence() {
           value={sort}
           onChange={(event) => setSort(event.target.value)}
           aria-label="Sort threats"
+          name="sort-threats"
         >
           <option value="Newest">Sort: Newest</option>
           <option value="Oldest">Sort: Oldest</option>
@@ -683,7 +498,7 @@ export default function ThreatIntelligence() {
         </button>
       </section>
 
-      <ThreatActivityChart threats={threats} />
+      <ThreatActivityChart criticalCount={counts.critical} total={counts.total} values={series.values} />
 
       <div className="feed-heading">
         <div>
@@ -700,7 +515,7 @@ export default function ThreatIntelligence() {
             <ThreatCard
               key={threat.id}
               threat={threat}
-              onSelect={setSelectedThreat}
+              onSelect={selectThreat}
             />
           ))
         ) : (
@@ -721,11 +536,11 @@ export default function ThreatIntelligence() {
 
       <ThreatDetails
         threat={selectedThreat}
-        onClose={() => setSelectedThreat(null)}
-        onReviewed={handleReviewed}
+        onClose={closeDetails}
+        onReviewed={markReviewed}
         copied={copied}
         onCopy={handleCopy}
       />
-    </main>
+    </div>
   );
 }

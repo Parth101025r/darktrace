@@ -1,4 +1,4 @@
-﻿import './ui.css';
+import './ui.css';
 
 const level = (v) => (v >= 75 ? 'critical' : v >= 50 ? 'high' : v >= 25 ? 'medium' : 'low');
 const NAMES = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };

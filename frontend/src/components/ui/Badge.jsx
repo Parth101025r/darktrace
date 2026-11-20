@@ -1,4 +1,4 @@
-﻿import './ui.css';
+import './ui.css';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const LABELS = {

@@ -1,4 +1,4 @@
-﻿// Holographic 3D globe of the collection network (canvas, no libraries).
+// Holographic 3D globe of the collection network (canvas, no libraries).
 // - drag to rotate (with inertia), auto-rotates when left alone
 // - hover a node for its label; data packets travel along the arcs
 // - speeds up while the crawler is active, flashes red on critical alerts
@@ -54,9 +54,22 @@ export default function Globe({ height = 340 }) {
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const dots = fibonacciSphere(window.innerWidth < 760 ? 520 : 900);
     const nodes = NODES.map((n) => ({ ...n, v: toVec(n.lat, n.lon) }));
+    // geometry that never changes is built once, not every frame
+    const RINGS = [-60, -30, 0, 30, 60].map((lat) => Array.from({ length: 61 }, (_, i) => toVec(lat, i * 6)));
+    const ARCS = LINKS.map(([a, b]) => ({
+      pts: Array.from({ length: 33 }, (_, k) => {
+        const t = k / 32;
+        const v = slerp(nodes[a].v, nodes[b].v, t);
+        const lift = 1 + Math.sin(Math.PI * t) * 0.22;
+        return [v[0] * lift, v[1] * lift, v[2] * lift];
+      }),
+      mid: slerp(nodes[a].v, nodes[b].v, 0.5),
+    }));
+    const buckets = [[], [], [], []]; // surface dots grouped by brightness: 4 fillStyle changes per frame instead of ~900
+    const BUCKET_ALPHA = [0.06, 0.3, 0.5, 0.75];
     const packets = LINKS.map((_, i) => ({ link: i, t: Math.random(), speed: 0.12 + Math.random() * 0.12 }));
 
     let w = 0;
@@ -65,7 +78,7 @@ export default function Globe({ height = 340 }) {
     const view = { yaw: -0.6, pitch: 0.35, vYaw: 0.18, vPitch: 0 };
     const drag = { on: false, x: 0, y: 0, lastT: 0 };
     let hover = null;
-    let crawling = false;
+    let crawling = !!eventBus.last('crawler')?.active; // pick up the current state when mounted later
     let alertUntil = 0;
     let visible = true;
     let raf;
@@ -82,14 +95,14 @@ export default function Globe({ height = 340 }) {
       R = Math.min(w, h) * 0.4;
     };
 
+    let cy = 1;
+    let sy = 0;
+    let cp = 1;
+    let sp = 0;
     const project = (v) => {
-      // yaw around Y, then pitch around X
-      const cy = Math.cos(view.yaw);
-      const sy = Math.sin(view.yaw);
+      // yaw around Y, then pitch around X (sin/cos are computed once per frame)
       const x1 = v[0] * cy + v[2] * sy;
       const z1 = -v[0] * sy + v[2] * cy;
-      const cp = Math.cos(view.pitch);
-      const sp = Math.sin(view.pitch);
       const y2 = v[1] * cp - z1 * sp;
       const z2 = v[1] * sp + z1 * cp;
       const persp = 1 / (1 - z2 * 0.18);
@@ -109,6 +122,11 @@ export default function Globe({ height = 340 }) {
         view.yaw += view.vYaw * dt;
         view.pitch = Math.max(-1.1, Math.min(1.1, view.pitch + view.vPitch * dt));
       }
+
+      cy = Math.cos(view.yaw);
+      sy = Math.sin(view.yaw);
+      cp = Math.cos(view.pitch);
+      sp = Math.sin(view.pitch);
 
       ctx.clearRect(0, 0, w, h);
 
@@ -132,43 +150,43 @@ export default function Globe({ height = 340 }) {
       ctx.stroke();
 
       // latitude rings
-      for (let lat = -60; lat <= 60; lat += 30) {
+      ctx.strokeStyle = `rgba(${tint},0.07)`;
+      for (const ring of RINGS) {
         ctx.beginPath();
-        for (let lon = 0; lon <= 360; lon += 6) {
-          const p = project(toVec(lat, lon));
-          if (lon === 0) ctx.moveTo(p.x, p.y);
+        ring.forEach((v, i) => {
+          const p = project(v);
+          if (i === 0) ctx.moveTo(p.x, p.y);
           else ctx.lineTo(p.x, p.y);
-        }
-        ctx.strokeStyle = `rgba(${tint},0.07)`;
+        });
         ctx.stroke();
       }
 
       // surface dots (front brighter, back faint)
+      buckets.forEach((b) => {
+        b.length = 0;
+      });
       for (const d of dots) {
         const p = project(d);
-        const a = p.z > 0 ? 0.25 + p.z * 0.55 : 0.06;
-        ctx.fillStyle = `rgba(${tint},${a.toFixed(3)})`;
+        const b = p.z > 0 ? 1 + Math.min(2, Math.floor(p.z * 3)) : 0;
         const s = p.z > 0 ? 1.4 * p.s : 0.9;
-        ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+        buckets[b].push(p.x - s / 2, p.y - s / 2, s);
       }
+      buckets.forEach((b, i) => {
+        ctx.fillStyle = `rgba(${tint},${BUCKET_ALPHA[i]})`;
+        for (let k = 0; k < b.length; k += 3) ctx.fillRect(b[k], b[k + 1], b[k + 2], b[k + 2]);
+      });
 
       // arcs + packets
       LINKS.forEach(([a, b], i) => {
         const A = nodes[a].v;
         const B = nodes[b].v;
         ctx.beginPath();
-        let started = false;
-        for (let k = 0; k <= 32; k++) {
-          const t = k / 32;
-          const v = slerp(A, B, t);
-          const lift = 1 + Math.sin(Math.PI * t) * 0.22;
-          const p = project([v[0] * lift, v[1] * lift, v[2] * lift]);
-          if (!started) {
-            ctx.moveTo(p.x, p.y);
-            started = true;
-          } else ctx.lineTo(p.x, p.y);
-        }
-        const mid = project(slerp(A, B, 0.5));
+        ARCS[i].pts.forEach((v, k) => {
+          const p = project(v);
+          if (k === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        });
+        const mid = project(ARCS[i].mid);
         ctx.strokeStyle = `rgba(${tint},${mid.z > -0.2 ? 0.35 : 0.08})`;
         ctx.lineWidth = 1;
         ctx.stroke();
@@ -180,13 +198,15 @@ export default function Globe({ height = 340 }) {
         const lift = 1 + Math.sin(Math.PI * pk.t) * 0.22;
         const p = project([v[0] * lift, v[1] * lift, v[2] * lift]);
         if (p.z > -0.3) {
+          // soft halo drawn as a second circle: shadowBlur is very slow on canvas
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(${tint},0.22)`;
+          ctx.fill();
           ctx.beginPath();
           ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
           ctx.fillStyle = alert ? '#ffd0d8' : '#c9f8ff';
-          ctx.shadowColor = `rgb(${tint})`;
-          ctx.shadowBlur = 10;
           ctx.fill();
-          ctx.shadowBlur = 0;
         }
       });
 
@@ -202,12 +222,13 @@ export default function Globe({ height = 340 }) {
         ctx.strokeStyle = `rgba(${tint},${(0.5 * (1 - pulse / 1.6)).toFixed(3)})`;
         ctx.stroke();
         ctx.beginPath();
+        ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${tint},0.2)`;
+        ctx.fill();
+        ctx.beginPath();
         ctx.arc(p.x, p.y, hover === n.id ? 5 : 3.4, 0, Math.PI * 2);
         ctx.fillStyle = '#eaffff';
-        ctx.shadowColor = `rgb(${tint})`;
-        ctx.shadowBlur = 12;
         ctx.fill();
-        ctx.shadowBlur = 0;
         if (drag.mx !== undefined && Math.hypot(drag.mx - p.x, drag.my - p.y) < 12) hit = { n, p };
       });
 

@@ -1,4 +1,4 @@
-﻿// Minimal icon set for the layout (stroke icons, 24x24 grid).
+// Minimal icon set for the layout (stroke icons, 24x24 grid).
 const paths = {
   radar: (
     <>
@@ -43,6 +43,12 @@ const paths = {
     <>
       <rect x="3" y="4.5" width="18" height="15" rx="2" />
       <path d="m7 9.5 3 2.5-3 2.5M12.5 15H17" />
+    </>
+  ),
+  bell: (
+    <>
+      <path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15Z" />
+      <path d="M10 20.5a2.2 2.2 0 0 0 4 0" />
     </>
   ),
   alert: (
