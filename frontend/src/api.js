@@ -3,8 +3,8 @@
 //  - Main backend  (FastAPI, port 8000): /api/v1/alerts, /api/v1/dashboard/summary ...
 //  - Login service (FastAPI, port 8001): /api/v1/auth/login | signup | refresh
 //
-// In dev, vite.config.js proxies  /api -> :8000  and  /login-api -> :8001,
-// so no CORS setup is needed. For production set the VITE_* variables (see .env.example).
+// In dev, vite.config.js proxies  /api -> :8000  and  /login-api -> :8001.
+// In production, set VITE_API_URL and (when needed) VITE_AUTH_URL at frontend build time.
 
 const API_URL = import.meta.env.VITE_API_URL ?? '';
 const AUTH_URL = import.meta.env.VITE_AUTH_URL ?? '/login-api';

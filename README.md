@@ -1,35 +1,49 @@
 # DarkTrace development setup
 
-This repository includes a minimal development API so the frontend can run without a database or crawler. It uses Redis for alerts; accounts, sessions, sources, and queued jobs remain in memory and are cleared when the API restarts.
+The local frontend uses `backend/dev_server.py`. It stores users, sources,
+crawl jobs, cases, and token revocation markers in PostgreSQL; alerts and
+threats are stored in MongoDB. PostgreSQL and MongoDB can run locally or be
+hosted separately from the API.
 
 ## Requirements
 
 - Node.js 18+
 - Python 3.11+
+- PostgreSQL and MongoDB URLs reachable from the backend
 
-## Run locally
+## Configure and run the backend
 
-Open two PowerShell terminals from the repository root.
-
-### 1. Start Redis and the development API
+From the repository root, open a PowerShell terminal:
 
 ```powershell
-docker run --name darktrace-redis -p 6379:6379 -d redis:7-alpine
 cd backend
 Copy-Item .env.example .env
+# Set DATABASE_URL, MONGO_URL, JWT_SECRET_KEY, and CORS_ORIGINS in .env.
 python -m pip install -r requirements-dev.txt
 uvicorn dev_server:app --reload --port 8000
 ```
 
-The development API reads `REDIS_URL` from `backend\.env`. If Redis is already running elsewhere, update that value before starting the API.
+`db_utils.init_schema()` applies the canonical, idempotent
+[`database/SQL/schema.sql`](database/SQL/schema.sql) at startup. The
+development API also creates its MongoDB indexes at startup. For hosted
+deployments, configure the same variables directly on the backend host rather
+than copying `.env` files between services. Set `CORS_ORIGINS` to a JSON array
+containing the deployed frontend origin, and set `VITE_API_URL` in the
+frontend's build environment to the backend URL.
 
-Check that it is running:
+Optional MongoDB seed data can be loaded from the repository root with
+`python -m database.noSQL.seed`; provide `MONGO_URL` and `MONGO_DB` in that
+process environment if using non-local database settings.
+
+Check backend and database connectivity:
 
 ```powershell
 Invoke-RestMethod http://localhost:8000/health
 ```
 
-### 2. Start the frontend
+## Run the frontend
+
+In another PowerShell terminal:
 
 ```powershell
 cd frontend
@@ -37,31 +51,25 @@ npm ci
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173), create an account, and sign in. The Vite development server automatically forwards `/api/*` requests to `http://localhost:8000`.
+Open [http://localhost:5173](http://localhost:5173), create an account, and
+sign in. The Vite development server proxies API requests to the local backend.
 
-## What works in development
+## Current backend coverage
 
-- Register, sign in, sign out, and session validation
-- Dashboard reads for alerts, summary, sources, and crawl jobs
-- Threat Intelligence reads alerts stored in Redis
-- Crawler page queues jobs against one safe, local development source
+- Register, sign in, sign out, token refresh, and session validation
+- Dashboard counts, sources, and queued crawl jobs in PostgreSQL
+- Alerts and threat intelligence in MongoDB
+- Crawling is not started; jobs remain queued and no URLs are fetched
 
-Queued jobs remain in `queued` state. No URLs are fetched and no crawler is started.
-
-## Deliberately not implemented
-
-The production-oriented `backend/main.py` remains untouched and is not the local development entry point. It requires modules that are not present in this workspace.
-
-Do **not** run `uvicorn main:app` for the minimal setup. Run `uvicorn dev_server:app` instead.
-
-See [unimplimented.md](unimplimented.md) for every deferred module, where it will be used, the endpoints involved, and its expected inputs/outputs.
+The production-oriented `backend/main.py` is a separate, incomplete entry
+point and is not the local frontend API. Use `uvicorn dev_server:app` for this
+setup.
 
 ## Verify
 
 ```powershell
-python -m py_compile backend\dev_server.py
-cd frontend
+cd backend
+python -m pytest
+cd ..\frontend
 npm run build
 ```
-
-The development API has no database files or migrations. Only alerts survive API restarts; all other development records exist only while `dev_server.py` is running.

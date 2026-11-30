@@ -290,7 +290,7 @@ logger = logging.getLogger(__name__)
 # (sequence, table, id column) — names are constants, never user input
 _ID_SEQUENCES = [
     ("usr_id_seq", "users", "usr_id"),
-    ("source_id_seq", "source", "source_id"),
+    ("src_id_seq", "source", "source_id"),
     ("job_id_seq", "crawl_job", "job_id"),
 ]
 
@@ -752,7 +752,7 @@ async def update_user(
 @app.post("/api/v1/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED, tags=["Sources"])
 async def create_source(payload: SourceCreate, db: AsyncSession = Depends(get_db), user: User = _SOURCE_WRITE):
     source = Source(
-        source_id=await _next_id(db, "src", "source_id_seq"),
+        source_id=await _next_id(db, "src", "src_id_seq"),
         created_by=user.usr_id,
         **payload.model_dump(),
     )

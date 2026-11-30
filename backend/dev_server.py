@@ -1,102 +1,260 @@
-"""Minimal API for running the DarkTrace frontend during development.
+"""DarkTrace development API — now backed by real databases.
 
-This is intentionally not the production backend. It has no database, crawler,
-external service clients, or JWTs. Accounts, sessions, sources, and queued jobs
-are in memory; alerts are stored in Redis.
+This is the API the frontend runs against in development
+(``uvicorn dev_server:app --reload --port 8000``). It used to keep
+accounts, sessions, sources and jobs in memory and alerts in Redis,
+so everything except alerts vanished on every restart. Since the
+database integration it stores:
+
+  PostgreSQL (``backend/db_utils.py`` + ``database/SQL/schema.sql``) —
+  users, sources, crawl jobs, cases, and hashed revoked-token markers.
+  MongoDB (``backend/app/services/mongo_store.py``,
+  collections in ``database/noSQL/``) — alerts and threats.
+
+Redis is no longer used by this backend at all.
+
+Setup (see ``database/SQL/README.md`` and ``backend/.env.example``)::
+
+    # Create/provision PostgreSQL and MongoDB separately; set their URLs in the backend environment.
+    Copy-Item .env.example .env
+    uvicorn dev_server:app --reload --port 8000
+
+From the repository root, optionally load Mongo seed data with
+``python -m database.noSQL.seed`` (set ``MONGO_URL`` / ``MONGO_DB`` in that
+process environment when they differ from the local defaults).
+
+Endpoints keep the shapes the frontend already uses (``frontend/src/api.js``),
+plus the new threat endpoints:
+  POST /api/v1/auth/register  POST /api/v1/auth/token
+  POST /api/v1/auth/refresh   POST /api/v1/auth/logout
+  GET  /api/v1/auth/me
+  GET  /api/v1/alerts         POST /api/v1/alerts
+  GET  /api/v1/threats        GET  /api/v1/threats/{threat_id}
+  PATCH /api/v1/threats/{threat_id}
+  GET  /api/v1/dashboard/summary
+  GET  /api/v1/sources        POST /api/v1/sources
+  GET  /api/v1/crawl-jobs     POST /api/v1/crawl-jobs
+
+Auth is JWT (``backend/app/core/security.py``: scrypt passwords, 15-minute
+access tokens, 7-day refresh tokens). Revocation markers are SHA-256 hashes
+stored in the existing SQL ``refresh_tokens`` table, so raw JTIs are not
+stored and revoked tokens remain rejected after a restart.
+
+What is still NOT wired up here:
+the production ``backend/main.py`` (its ES / Neo4j / MinIO / SIEM /
+blockchain services are missing from the repo), cases, investigations
+and evidence endpoints, and SIEM forwarding (alerts only record
+``sent_to_siem`` for high/critical).
 """
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import json
 import os
-from contextlib import asynccontextmanager
-import hashlib
-import hmac
-import secrets
-from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import parse_qs
 
-import redis.asyncio as redis
 from dotenv import load_dotenv
-
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-
 load_dotenv()
 
-REDIS_URL = os.getenv("REDIS_URL")
-if not REDIS_URL:
-    raise RuntimeError("REDIS_URL is not configured")
+import db_utils as db  # noqa: E402
+from app.api.v1.auth import _issue as _issue_tokens  # noqa: E402  (same JWT stack)
+from app.core.security import (  # noqa: E402
+    ACCESS,
+    REFRESH,
+    TokenError,
+    decode_token,
+    hash_password,
+    revoke_token as revoke_token_in_memory,
+    verify_password,
+)
+from app.schemas.auth import RefreshRequest, RegisterRequest  # noqa: E402
+from app.services import mongo_store  # noqa: E402
+from app.services import user_store  # noqa: E402
 
-ALERTS_KEY = os.getenv("ALERTS_KEY", "darktrace:alerts")
-ALERT_ID_KEY = os.getenv("ALERT_ID_KEY", "darktrace:alerts:next_id")
+DEV_SOURCE_ID = "src_dev_001"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.redis_client = redis.from_url(
-        REDIS_URL,
-        decode_responses=True,
-        socket_connect_timeout=5,
-        socket_timeout=5,
-    )
+    # Fail fast, like app/main_jwt_demo.py: a dev server that silently
+    # runs without its databases is worse than one that refuses to start.
+    await db.init_pool()
     try:
-        await app.state.redis_client.ping()
+        await db.init_schema()
+        await mongo_store.init_mongo_store()
         yield
     finally:
-        await app.state.redis_client.aclose()
+        try:
+            await mongo_store.close_mongo_store()
+        finally:
+            await db.close_pool()
 
 
-def _get_redis_client(request: Request) -> redis.Redis:
-    return request.app.state.redis_client
+try:
+    _cors_origins = json.loads(os.getenv("CORS_ORIGINS", '["http://localhost:5173"]'))
+except json.JSONDecodeError as exc:
+    raise RuntimeError("CORS_ORIGINS must be a JSON array of origins") from exc
+if not isinstance(_cors_origins, list) or not all(isinstance(origin, str) for origin in _cors_origins):
+    raise RuntimeError("CORS_ORIGINS must be a JSON array of origins")
 
 
-async def _load_alerts(client: redis.Redis) -> list[dict]:
-    values = await client.lrange(ALERTS_KEY, 0, -1)
-    return [json.loads(value) for value in values]
-
-
-app = FastAPI(title="DarkTrace development API", version="0.1.0-dev", lifespan=lifespan)
+app = FastAPI(title="DarkTrace development API", version="0.2.0-dev", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-_users: dict[str, dict] = {}
-_sessions: dict[str, str] = {}
-_jobs: list[dict] = []
-_sources = [
-    {
-        "source_id": "src_dev_001",
-        "name": "Development source",
-        "source_type": "forum",
-        "onion_addr": None,
-        "auth_ref": "development-only",
-        "crawl_policy": {},
-        "health": {},
-        "status": "active",
-        "created_by": "system",
-        "created_at": datetime.now(timezone.utc).isoformat(),
+
+# --------------------------------------------------------------------- auth
+
+
+def _user_out(user: dict) -> dict:
+    return {
+        "usr_id": user["usr_id"],
+        "username": user["username"],
+        "email": user["email"],
+        "role": user.get("role", "analyst"),
+        "mfa_enabled": user.get("mfa_enabled", False),
+        "status": user.get("status", "active"),
+        "created_at": user["created_at"],
+        "last_login_at": user.get("last_login_at"),
     }
-]
 
 
-class RegisterPayload(BaseModel):
-    username: str = Field(min_length=1, max_length=100)
-    email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=8)
+async def _revoke_in_db(payload: dict, token_type: str) -> None:
+    """Revoke one JWT durably (Postgres) and in-process (security.py)."""
+    jti = payload.get("jti")
+    username = payload.get("sub")
+    exp = payload.get("exp")
+    if not jti or not username or not exp:
+        return
+    user = await user_store.get_user(username)
+    if not user:
+        return
+    expires_at = datetime.fromtimestamp(exp, tz=timezone.utc)
+    await db.revoke_token(jti, user["usr_id"], token_type, expires_at)
+    revoke_token_in_memory(jti)
 
 
-class CrawlJobPayload(BaseModel):
-    intent_id: str = Field(min_length=1)
-    source_id: str
-    kind: Literal["scheduled", "incremental", "manual"] = "manual"
+async def _current_user(authorization: str = Header(default="")) -> dict:
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
+    try:
+        payload = decode_token(authorization[len("Bearer "):], ACCESS)
+    except TokenError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
+    # Durable revocation check — decode_token only knows the in-memory set.
+    if await db.is_token_revoked(payload["jti"], ACCESS):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
+    user = await user_store.get_user(payload["sub"])
+    if not user or user["status"] != "active":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
+    return user
+
+
+async def _ensure_dev_source(created_by: str) -> None:
+    """The frontend queues crawl jobs against one safe local source.
+    Create it (once, owned by the first registered user) if the
+    sources table is empty — e.g. a fresh database without seed.sql."""
+    if await db.list_sources(limit=1):
+        return
+    try:
+        await db.create_source(
+            "Development source", "forum", "development-only", created_by,
+            source_id=DEV_SOURCE_ID,
+        )
+    except db.DuplicateError:
+        pass  # another request created it first
+
+
+@app.get("/health", tags=["System"])
+async def health() -> dict:
+    pg = await db.health_check()
+    mg = await mongo_store.mongo_health_check()
+    return {
+        "status": "ok" if pg["ok"] and mg["ok"] else "degraded",
+        "service": "darktrace-development-api",
+        "storage": {"postgres": pg, "mongodb": mg},
+    }
+
+
+@app.post("/api/v1/auth/register", status_code=status.HTTP_201_CREATED, tags=["Auth"])
+async def register(payload: RegisterRequest) -> dict:
+    try:
+        user = await user_store.create_user(
+            payload.username, payload.email, hash_password(payload.password)
+        )
+    except db.DuplicateError:
+        raise HTTPException(status_code=409, detail="Username or email already exists")
+    await _ensure_dev_source(user["usr_id"])
+    return _user_out(user)
+
+
+@app.post("/api/v1/auth/token", tags=["Auth"])
+async def login(request: Request) -> dict:
+    form = parse_qs((await request.body()).decode("utf-8"))
+    username = form.get("username", [""])[0]
+    password = form.get("password", [""])[0]
+    user = await user_store.get_user(username)
+    # Dummy hash keeps the timing the same whether the user exists or not.
+    ok = verify_password(password, user["password_hash"] if user else "scrypt$AAAA$AAAA")
+    if not user or not ok or user["status"] != "active":
+        raise HTTPException(status_code=401, detail="Incorrect username or password")
+    await db.record_login(user["usr_id"])
+    return _issue_tokens(user["username"]).model_dump()
+
+
+@app.post("/api/v1/auth/refresh", tags=["Auth"])
+async def refresh(body: RefreshRequest) -> dict:
+    try:
+        payload = decode_token(body.refresh_token, REFRESH)
+    except TokenError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+    if await db.is_token_revoked(payload["jti"], REFRESH):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+    # Rotation: the old refresh token is single-use.
+    await _revoke_in_db(payload, "refresh")
+    return _issue_tokens(payload["sub"]).model_dump()
+
+
+@app.post(
+    "/api/v1/auth/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    tags=["Auth"],
+)
+async def logout(
+    body: RefreshRequest,
+    authorization: str = Header(default=""),
+) -> Response:
+    if authorization.startswith("Bearer "):
+        try:
+            await _revoke_in_db(decode_token(authorization[len("Bearer "):], ACCESS), "access")
+        except TokenError:
+            pass
+    try:
+        await _revoke_in_db(decode_token(body.refresh_token, REFRESH), "refresh")
+    except TokenError:
+        pass
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/v1/auth/me", tags=["Auth"])
+async def me(user: dict = Depends(_current_user)) -> dict:
+    return _user_out(user)
+
+
+# ------------------------------------------------------------------- alerts
 
 
 class AlertPayload(BaseModel):
@@ -108,153 +266,153 @@ class AlertPayload(BaseModel):
     description: str | None = None
 
 
-def _hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
-    salt = salt or secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
-    return salt, digest
-
-
-def _user_out(user: dict) -> dict:
-    return {
-        "usr_id": user["usr_id"],
-        "username": user["username"],
-        "email": user["email"],
-        "role": "analyst",
-        "mfa_enabled": False,
-        "status": "active",
-        "created_at": user["created_at"],
-        "last_login_at": user.get("last_login_at"),
-    }
-
-
-def _current_user(authorization: str = Header(default="")) -> dict:
-    token = authorization.removeprefix("Bearer ").strip() if authorization.startswith("Bearer ") else ""
-    username = _sessions.get(token)
-    if not username or username not in _users:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
-    return _users[username]
-
-
-@app.get("/health", tags=["System"])
-async def health() -> dict:
-    return {
-        "status": "ok",
-        "service": "darktrace-development-api",
-        "storage": {"temporary": "memory", "alerts": "redis"},
-    }
-
-
-@app.post("/api/v1/auth/register", status_code=status.HTTP_201_CREATED, tags=["Auth"])
-async def register(payload: RegisterPayload) -> dict:
-    if payload.username in _users or any(user["email"] == payload.email for user in _users.values()):
-        raise HTTPException(status_code=400, detail="Username or email already registered")
-    salt, password_hash = _hash_password(payload.password)
-    user = {
-        "usr_id": f"usr_dev_{len(_users) + 1:03d}",
-        "username": payload.username,
-        "email": payload.email,
-        "salt": salt,
-        "password_hash": password_hash,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "last_login_at": None,
-    }
-    _users[payload.username] = user
-    return _user_out(user)
-
-
-@app.post("/api/v1/auth/token", tags=["Auth"])
-async def login(request: Request) -> dict:
-    form = parse_qs((await request.body()).decode("utf-8"))
-    username = form.get("username", [""])[0]
-    password = form.get("password", [""])[0]
-    user = _users.get(username)
-    if not user:
-        raise HTTPException(status_code=401, detail="Incorrect username or password")
-    _, candidate = _hash_password(password, user["salt"])
-    if not hmac.compare_digest(candidate, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="Incorrect username or password")
-    token = secrets.token_urlsafe(32)
-    _sessions[token] = username
-    user["last_login_at"] = datetime.now(timezone.utc).isoformat()
-    return {"access_token": token, "token_type": "bearer"}
-
-
-@app.get("/api/v1/auth/me", tags=["Auth"])
-async def me(user: dict = Depends(_current_user)) -> dict:
-    return _user_out(user)
-
-
-
 @app.get("/api/v1/alerts", tags=["Alerting"])
 async def list_alerts(
-    _: dict = Depends(_current_user),
-    client: redis.Redis = Depends(_get_redis_client),
+    severity: str | None = None, _: dict = Depends(_current_user)
 ) -> list[dict]:
-    return await _load_alerts(client)
+    if severity and severity not in ("critical", "high", "medium", "low"):
+        raise HTTPException(status_code=422, detail="Invalid severity")
+    return await mongo_store.list_alerts(severity=severity)
 
 
 @app.post("/api/v1/alerts", status_code=status.HTTP_201_CREATED, tags=["Alerting"])
-async def create_alert(
-    payload: AlertPayload,
+async def create_alert(payload: AlertPayload, user: dict = Depends(_current_user)) -> dict:
+    return await mongo_store.create_alert(
+        title=payload.title,
+        severity=payload.severity,
+        ioc=payload.ioc,
+        type=payload.type,
+        source=payload.source,
+        description=payload.description,
+        created_by=user["usr_id"],
+    )
+
+
+# ------------------------------------------------------------------ threats
+
+
+class ThreatPatch(BaseModel):
+    status: Literal["active", "triaged", "contained", "closed", "false_positive"] | None = None
+    case_id: str | None = None
+    assigned_to: str | None = None
+
+
+@app.get("/api/v1/threats", tags=["Threat Intelligence"])
+async def list_threats(
+    severity: str | None = None,
+    category: str | None = None,
+    status_filter: str | None = None,
+    source_id: str | None = None,
+    q: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
     _: dict = Depends(_current_user),
-    client: redis.Redis = Depends(_get_redis_client),
+) -> list[dict]:
+    return await mongo_store.list_threats(
+        severity=severity, category=category, status=status_filter,
+        source_id=source_id, q=q, limit=limit, offset=offset,
+    )
+
+
+@app.get("/api/v1/threats/{threat_id}", tags=["Threat Intelligence"])
+async def get_threat(threat_id: str, _: dict = Depends(_current_user)) -> dict:
+    threat = await mongo_store.get_threat(threat_id)
+    if not threat:
+        raise HTTPException(status_code=404, detail="Threat not found")
+    return threat
+
+
+@app.patch("/api/v1/threats/{threat_id}", tags=["Threat Intelligence"])
+async def patch_threat(
+    threat_id: str, payload: ThreatPatch, _: dict = Depends(_current_user)
 ) -> dict:
-    alert_id = await client.incr(ALERT_ID_KEY)
+    try:
+        threat = await mongo_store.update_threat(
+            threat_id, payload.model_dump(exclude_unset=True)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if not threat:
+        raise HTTPException(status_code=404, detail="Threat not found")
+    return threat
 
-    alert = {
-        "id": f"alert_dev_{alert_id:03d}",
-        **payload.model_dump(),
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
 
-    await client.lpush(ALERTS_KEY, json.dumps(alert))
-    return alert
+# ---------------------------------------------------------------- dashboard
 
 
 @app.get("/api/v1/dashboard/summary", tags=["Dashboard"])
-async def dashboard_summary(
-    _: dict = Depends(_current_user),
-    client: redis.Redis = Depends(_get_redis_client),
-) -> dict:
-    alerts = await _load_alerts(client)
-    counts = {severity: 0 for severity in ("critical", "high", "medium", "low")}
-
-    for alert in alerts:
-        severity = alert.get("severity", "medium")
-        if severity in counts:
-            counts[severity] += 1
-
+async def dashboard_summary(_: dict = Depends(_current_user)) -> dict:
+    cases = await db.count_cases()
     return {
-        "total_cases": 0,
-        "open_cases": 0,
-        "alerts_by_severity": counts,
+        "total_cases": cases["total"],
+        "open_cases": cases["open"],
+        "alerts_by_severity": await mongo_store.alerts_by_severity(),
+        "total_threats": await mongo_store.count_threats(),
     }
 
 
+# ------------------------------------------------------------------ sources
+
+
+class SourcePayload(BaseModel):
+    name: str = Field(min_length=1)
+    source_type: Literal["onion_site", "forum", "marketplace", "paste", "blog", "i2p_site"]
+    onion_addr: str | None = None
+    auth_ref: str = Field(min_length=1, description="Legal authorization record — mandatory")
+    crawl_policy: dict = Field(default_factory=dict)
+    health: dict = Field(default_factory=dict)
+
 
 @app.get("/api/v1/sources", tags=["Sources"])
-async def list_sources(status_filter: str | None = None, _: dict = Depends(_current_user)) -> list[dict]:
-    return [source for source in _sources if not status_filter or source["status"] == status_filter]
+async def list_sources(
+    status_filter: str | None = None, _: dict = Depends(_current_user)
+) -> list[dict]:
+    try:
+        return await db.list_sources(status=status_filter)
+    except db.InvalidValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/v1/sources", status_code=status.HTTP_201_CREATED, tags=["Sources"])
+async def create_source(payload: SourcePayload, user: dict = Depends(_current_user)) -> dict:
+    try:
+        return await db.create_source(
+            payload.name, payload.source_type, payload.auth_ref, user["usr_id"],
+            onion_addr=payload.onion_addr,
+            crawl_policy=payload.crawl_policy,
+            health=payload.health,
+        )
+    except db.InvalidValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+# --------------------------------------------------------------- crawl jobs
+
+
+class CrawlJobPayload(BaseModel):
+    intent_id: str = Field(min_length=1)
+    source_id: str
+    kind: Literal["scheduled", "incremental", "manual"] = "manual"
 
 
 @app.get("/api/v1/crawl-jobs", tags=["Crawl Jobs"])
-async def list_crawl_jobs(state: str | None = None, _: dict = Depends(_current_user)) -> list[dict]:
-    return [job for job in reversed(_jobs) if not state or job["state"] == state]
+async def list_crawl_jobs(
+    state: str | None = None, _: dict = Depends(_current_user)
+) -> list[dict]:
+    try:
+        return await db.list_crawl_jobs(state=state)
+    except db.InvalidValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.post("/api/v1/crawl-jobs", status_code=status.HTTP_201_CREATED, tags=["Crawl Jobs"])
 async def create_crawl_job(payload: CrawlJobPayload, _: dict = Depends(_current_user)) -> dict:
-    if not any(source["source_id"] == payload.source_id and source["status"] == "active" for source in _sources):
+    source = await db.get_source(payload.source_id)
+    if not source or source["status"] != "active":
         raise HTTPException(status_code=404, detail="Active source not found")
-    job = {
-        "job_id": f"job_dev_{len(_jobs) + 1:03d}",
-        **payload.model_dump(),
-        "state": "queued",
-        "attempt": 0,
-        "stats": {},
-        "error": None,
-        "started_at": None,
-        "finished_at": None,
-    }
-    _jobs.append(job)
-    return job
+    try:
+        return await db.create_crawl_job(payload.intent_id, payload.source_id, payload.kind)
+    except db.ReferenceViolationError:
+        raise HTTPException(status_code=404, detail="Active source not found")
+    except db.InvalidValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))

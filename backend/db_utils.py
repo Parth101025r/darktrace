@@ -50,11 +50,13 @@ CLI:
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 from urllib.parse import quote_plus
 
@@ -302,6 +304,8 @@ CREATE SEQUENCE IF NOT EXISTS src_id_seq;
 CREATE SEQUENCE IF NOT EXISTS job_id_seq;
 """
 
+_SQL_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "database" / "SQL" / "schema.sql"
+
 # prefix -> (table, id column); whitelist, also guards the f-strings below
 _ID_SPECS = {
     "usr": ("users", "usr_id"),
@@ -312,9 +316,28 @@ _ID_SPECS = {
 
 @_db_errors
 async def init_schema(conn: Optional[asyncpg.Connection] = None) -> None:
-    """Create tables, indexes and id sequences if missing, then sync the sequences."""
+    """Apply the canonical SQL schema and sync core id sequences."""
     async with connection(conn) as c:
         await c.execute(SCHEMA_SQL)
+        await c.execute(_SQL_SCHEMA_PATH.read_text(encoding="utf-8"))
+        case_shape = await c.fetchrow(
+            """
+            SELECT
+                (SELECT data_type FROM information_schema.columns
+                 WHERE table_schema = current_schema()
+                   AND table_name = 'cases' AND column_name = 'case_id') AS case_id_type,
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'cases' AND column_name = 'owner_id'
+                ) AS has_owner_id
+            """
+        )
+        if case_shape["case_id_type"] != "text" or not case_shape["has_owner_id"]:
+            raise DatabaseError(
+                "The existing cases table does not match database/SQL/schema.sql "
+                "(expected TEXT case_id and owner_id); no automatic migration was applied."
+            )
         await sync_id_sequences(conn=c)
 
 
@@ -961,6 +984,101 @@ async def dashboard_counts(*, conn: Optional[asyncpg.Connection] = None) -> Row:
 
 
 # ---------------------------------------------------------------------------
+# JWT REVOCATION (durable — hashed markers in refresh_tokens)
+# ---------------------------------------------------------------------------
+
+
+@_db_errors
+async def revoke_token(
+    jti: str,
+    usr_id: str,
+    token_type: str,
+    expires_at,
+    *,
+    conn: Optional[asyncpg.Connection] = None,
+) -> bool:
+    """Record a JWT as revoked. Returns True if this call inserted the row
+    (False = it was already revoked). `expires_at` is the token's original
+    expiry, so expired rows can be purged later."""
+    if token_type not in ("access", "refresh"):
+        raise InvalidValueError("token_type must be 'access' or 'refresh'")
+    token_hash = hashlib.sha256(f"{token_type}:{jti}".encode("utf-8")).hexdigest()
+    async with connection(conn) as c:
+        result = await c.execute(
+            "INSERT INTO refresh_tokens (usr_id, token_hash, expires_at, revoked_at) "
+            "VALUES ($1, $2, $3, now()) ON CONFLICT (token_hash) DO NOTHING",
+            usr_id, token_hash, expires_at,
+        )
+    return result == "INSERT 0 1"
+
+
+@_db_errors
+async def is_token_revoked(
+    jti: str,
+    token_type: str,
+    *,
+    conn: Optional[asyncpg.Connection] = None,
+) -> bool:
+    """True if the JTI is revoked and its original expiry has not passed yet.
+    (An expired token is rejected by the JWT expiry check anyway.)"""
+    if token_type not in ("access", "refresh"):
+        raise InvalidValueError("token_type must be 'access' or 'refresh'")
+    token_hash = hashlib.sha256(f"{token_type}:{jti}".encode("utf-8")).hexdigest()
+    async with connection(conn) as c:
+        row = await c.fetchrow(
+            "SELECT 1 FROM refresh_tokens "
+            "WHERE token_hash = $1 AND revoked_at IS NOT NULL AND expires_at > now()",
+            token_hash,
+        )
+    return row is not None
+
+
+@_db_errors
+async def purge_expired_tokens(*, conn: Optional[asyncpg.Connection] = None) -> int:
+    """Delete revocation rows whose tokens have expired. Returns rows deleted."""
+    async with connection(conn) as c:
+        result = await c.execute(
+            "DELETE FROM refresh_tokens WHERE revoked_at IS NOT NULL AND expires_at < now()"
+        )
+    return int(result.split()[-1])
+
+
+# ---------------------------------------------------------------------------
+# CASES (full schema lives in database/SQL/schema.sql)
+# ---------------------------------------------------------------------------
+
+_CASE_COLS = "case_id, title, description, status, owner_id, created_at, updated_at"
+
+
+@_db_errors
+async def create_case(
+    title: str,
+    description: str,
+    created_by: str,
+    *,
+    conn: Optional[asyncpg.Connection] = None,
+) -> Row:
+    if not title.strip():
+        raise InvalidValueError("title is required")
+    async with connection(conn) as c:
+        record = await c.fetchrow(
+            f"INSERT INTO cases (title, description, owner_id) VALUES ($1, $2, $3) "
+            f"RETURNING {_CASE_COLS}",
+            title.strip(), description or "", created_by,
+        )
+    return dict(record)
+
+
+@_db_errors
+async def count_cases(*, conn: Optional[asyncpg.Connection] = None) -> Row:
+    """{"total": n, "open": n} — used by GET /api/v1/dashboard/summary."""
+    async with connection(conn) as c:
+        total = await c.fetchval("SELECT count(*) FROM cases")
+        open_cases = await c.fetchval("SELECT count(*) FROM cases WHERE status = 'open'")
+    return {"total": total, "open": open_cases}
+
+
+# ---------------------------------------------------------------------------
 # CLI:  python db_utils.py init | health
 # ---------------------------------------------------------------------------
 
@@ -973,7 +1091,7 @@ if __name__ == "__main__":
             await init_pool()
             if command == "init":
                 await init_schema()
-                print("Schema ready (users, source, crawl_job + id sequences).")
+                print("Schema ready (database/SQL/schema.sql; core id sequences synced).")
             elif command == "health":
                 print(await health_check())
             else:
