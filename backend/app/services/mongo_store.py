@@ -1,4 +1,4 @@
-"""MongoDB store for the DarkTrace dev backend (alerts + threats).
+"""MongoDB store for the DarkTrace dev backend (alerts, threats and crawler records).
 
 This is the backend half of ``database/noSQL/``: the collections,
 validators and seed data live there (``init-mongo.js``, ``models.py``,
@@ -12,8 +12,8 @@ Collections used here (all in the ``darktrace`` database):
             (``darktrace:alerts`` list). Redis is no longer used by the
             dev backend at all.
   threats — threat-intelligence documents seeded from
-            ``frontend/src/mock-data/threats.json`` via
             ``python -m database.noSQL.seed``.
+  crawler_records — normalized records delivered by the real M2 crawler.
 
 Cross-store references are plain strings: ``alerts.case_id`` /
 ``threats.case_id`` point at Postgres ``cases.case_id`` and
@@ -32,6 +32,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+
+from pymongo.errors import DuplicateKeyError
 
 # database/ lives at the repository root, next to backend/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -52,6 +54,9 @@ __all__ = [
     "get_threat",
     "update_threat",
     "insert_threat",
+    "insert_crawler_record",
+    "list_crawler_records",
+    "count_crawler_records",
 ]
 
 SEVERITIES = ("critical", "high", "medium", "low")
@@ -112,6 +117,8 @@ async def init_mongo_store() -> None:
     await db["indicators"].create_index(
         [("type", 1), ("value", 1)], unique=True, name="uniq_indicator"
     )
+    await db["crawler_records"].create_index("record_id", unique=True)
+    await db["crawler_records"].create_index([("collected_at", -1)])
 
 
 async def close_mongo_store() -> None:
@@ -261,3 +268,37 @@ async def insert_threat(doc: dict) -> dict:
     validated["_id"] = validated["threat_id"]
     await mongo()["threats"].insert_one(validated)
     return _threat_out(validated)
+
+
+async def insert_crawler_record(record: dict) -> bool:
+    """Persist one normalized crawler record; return False for an idempotent retry."""
+    try:
+        result = await mongo()["crawler_records"].update_one(
+            {"record_id": record["record_id"]},
+            {"$setOnInsert": {**record, "_id": record["record_id"]}},
+            upsert=True,
+        )
+    except DuplicateKeyError:
+        return False
+    return result.upserted_id is not None
+
+
+async def list_crawler_records(*, limit: int = 100, offset: int = 0) -> list[dict]:
+    cursor = (
+        mongo()["crawler_records"]
+        .find({}, {"_id": 0})
+        .sort("collected_at", -1)
+        .skip(offset)
+        .limit(limit)
+    )
+    records = [doc async for doc in cursor]
+    for record in records:
+        content = record.get("content", "")
+        if len(content) > 4000:
+            record["content"] = content[:4000]
+            record["content_truncated"] = True
+    return records
+
+
+async def count_crawler_records() -> int:
+    return await mongo()["crawler_records"].count_documents({})

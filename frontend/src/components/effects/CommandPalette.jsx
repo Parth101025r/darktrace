@@ -32,19 +32,12 @@ function PaletteDialog() {
     () => [
       { id: 'go-command', label: 'Go to Command Center', hint: '1', icon: 'radar', run: () => app.setActiveTab('command') },
       { id: 'go-crawler', label: 'Go to Dark Web Crawler', hint: '2', icon: 'web', run: () => app.setActiveTab('crawler') },
-      { id: 'go-intel', label: 'Go to Threat Intelligence', hint: '3', icon: 'shield', run: () => app.setActiveTab('intel') },
-      { id: 'critical', label: 'Simulate critical threat', icon: 'alert', run: () => app.triggerCritical() },
+      { id: 'go-intel', label: 'Go to Crawler Records', hint: '3', icon: 'shield', run: () => app.setActiveTab('intel') },
       {
         id: 'rain',
         label: app.rainEnabled ? 'Turn off digital rain' : 'Turn on digital rain',
         icon: 'rain',
         run: () => app.setRainEnabled(!app.rainEnabled),
-      },
-      {
-        id: 'crawl',
-        label: app.crawlerActive ? 'Stop crawler activity' : 'Simulate crawler activity',
-        icon: 'web',
-        run: () => app.setCrawlerActive(!app.crawlerActive),
       },
       { id: 'boot', label: 'Replay boot sequence', icon: 'terminal', run: () => app.replayBoot() },
     ],

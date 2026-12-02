@@ -7,7 +7,7 @@ export default function DarkWebCrawler() {
       <PageHeader
         eyebrow="Collection"
         title="Dark Web Crawler"
-        description="Control the crawl job, watch live fetches across Tor, I2P and Telegram, and inspect the activity log."
+        description="Run the authorized M2 crawler against registered sources and inspect real pipeline results."
       />
       <div className="crawler-host">
         <CrawlerTab />

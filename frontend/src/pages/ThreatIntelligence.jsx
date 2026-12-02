@@ -5,9 +5,9 @@ export default function ThreatIntelligence() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Analysis"
-        title="Threat Intelligence"
-        description="Findings extracted from crawled sources. Search indicators, filter by severity and drill into the details."
+        eyebrow="Crawler output"
+        title="Collected Records"
+        description="Search normalized records actually collected and stored by the crawler."
       />
       <ThreatBody />
     </div>

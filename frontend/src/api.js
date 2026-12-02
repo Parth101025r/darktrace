@@ -1,9 +1,9 @@
-﻿// Backend client for the DarkTrace frontend.
+// Local development uses backend/dev_server.py as the API on port 8000.
 //
-//  - Main backend  (FastAPI, port 8000): /api/v1/alerts, /api/v1/dashboard/summary ...
-//  - Login service (FastAPI, port 8001): /api/v1/auth/login | signup | refresh
+//  - Main API: /api/v1/... (including authentication)
+//  - Optional standalone login service (port 8001): login/signup/refresh only
 //
-// In dev, vite.config.js proxies  /api -> :8000  and  /login-api -> :8001.
+// In dev, vite.config.js proxies /api to :8000 and /login-api to :8001.
 // In production, set VITE_API_URL and (when needed) VITE_AUTH_URL at frontend build time.
 
 const API_URL = import.meta.env.VITE_API_URL ?? '';
@@ -135,6 +135,13 @@ export const getMe = () => apiFetch('/api/v1/auth/me');
 // or sysadmin/supervisor/investigator/analyst (crawl jobs); the backend answers 403 otherwise.
 export const getSources = () => apiFetch('/api/v1/sources?status_filter=active');
 export const getCrawlJobs = (state) => apiFetch(`/api/v1/crawl-jobs${state ? `?state=${encodeURIComponent(state)}` : ''}`);
+export const getCrawlerRecords = () => apiFetch('/api/v1/crawler/records');
+export const createSource = (source) =>
+  apiFetch('/api/v1/sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(source),
+  });
 export const createCrawlJob = ({ intent_id, source_id, kind = 'manual' }) =>
   apiFetch('/api/v1/crawl-jobs', {
     method: 'POST',

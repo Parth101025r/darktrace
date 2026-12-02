@@ -1,6 +1,5 @@
 // Layered 3D backdrop + interactive overlays.
 import { useEffect, useRef, useState } from 'react';
-import { eventBus } from '../../hooks/eventBus';
 import DigitalRain from './DigitalRain';
 import './effects.css';
 
@@ -86,35 +85,6 @@ export function ClickRings() {
       {rings.map((r) => (
         <span key={r.id} style={{ left: r.x, top: r.y }} />
       ))}
-    </div>
-  );
-}
-
-/* Red edge pulse + banner when a critical threat fires */
-export function AlertOverlay() {
-  const [alert, setAlert] = useState(null);
-  useEffect(() => {
-    let t;
-    const off = eventBus.on(({ type, payload }) => {
-      if (type !== 'critical') return;
-      setAlert({ key: Date.now(), title: payload?.title || 'Critical threat detected' });
-      clearTimeout(t);
-      t = setTimeout(() => setAlert(null), 2800);
-    });
-    return () => {
-      off();
-      clearTimeout(t);
-    };
-  }, []);
-  if (!alert) return null;
-  return (
-    <div className="alert-overlay" key={alert.key} role="alert">
-      <div className="alert-banner">
-        <span className="alert-tag">CRITICAL</span>
-        <span className="glitch is-glitching" data-text={alert.title}>
-          {alert.title}
-        </span>
-      </div>
     </div>
   );
 }

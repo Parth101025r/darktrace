@@ -1,7 +1,8 @@
-import { test, expect } from './helpers';
+import { test, expect, mockBackend } from './helpers';
 
 test.describe('phone layout', () => {
   test('M1 sidebar becomes a bottom tab bar and the page does not scroll sideways', async ({ page }) => {
+    await mockBackend(page);
     await page.goto('/');
     const vp = page.viewportSize();
     const nav = await page.locator('.nav').boundingBox();

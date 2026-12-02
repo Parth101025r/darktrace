@@ -1,11 +1,8 @@
-"""DarkTrace — MongoDB aggregation pipelines for the dashboard.
+"""DarkTrace — MongoDB aggregation pipelines for legacy threat dashboards.
 
-The frontend today reads pre-computed numbers from
-``frontend/src/mock-data/statistics.json`` and ``charts.json``
-(threat totals, severity counts, threats-over-time, category split,
-crawling activity, source activity). Those files are fixtures, not a
-store: the live numbers must be computed from the collections, not
-saved in another table that drifts out of sync.
+The current crawler UI reads normalized records and job metrics from the
+backend. These threat aggregations remain available to API consumers and are
+computed from stored MongoDB documents, not showcase fixtures.
 
 Each function below returns a pipeline (list of stages) for the named
 collection. Run it with Motor::
@@ -14,10 +11,6 @@ collection. Run it with Motor::
     rows = await mongo().threats.aggregate(pipeline).to_list(10)
     # [{"severity": "critical", "count": 4}, ...]
 
-Expected live values from the seed data (sanity check):
-  threats total 40; severity critical 4 / high 12 / medium 15 / low 9;
-  categories ransomware 7, phishing 7, malware 7, data-leak 7,
-  credential-theft 6, exploit 6 — exactly statistics.json / charts.json.
 """
 
 from __future__ import annotations

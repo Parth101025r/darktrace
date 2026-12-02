@@ -10,12 +10,55 @@ export const test = base.extend({
     page.on('console', (m) => { if (m.type() === 'error') problems.push(`console.error: ${m.text()}`); });
     page.on('response', (r) => { if (r.status() >= 400) problems.push(`http ${r.status()}: ${r.url()}`); });
     page.on('request', (r) => { if (!r.url().startsWith(baseURL) && !r.url().startsWith('data:') && !r.url().startsWith('blob:')) problems.push(`external request: ${r.url()}`); });
-    await page.addInitScript(() => { try { sessionStorage.setItem('dt-booted', '1'); } catch { /* ignore */ } });
+    await page.addInitScript(() => {
+      try {
+        sessionStorage.setItem('dt-booted', '1');
+        localStorage.setItem('dt-access-token', 'e2e-auth-token');
+      } catch { /* ignore */ }
+    });
     await use(page);
     expect(problems.filter((p) => !allowErrors.some((a) => p.includes(a))), 'errors or external requests during the test').toEqual([]);
   },
 });
 export { expect };
 
-export const heroChip = (page) => page.locator('.hero-chips span').filter({ hasText: 'crawler' });
-export const crawlerBadge = (page) => page.getByRole('button', { name: 'START' }).locator('xpath=preceding-sibling::div[1]');
+export async function mockBackend(page, { sources = [], jobs = [], records = [] } = {}) {
+  const savedSources = [...sources];
+  const savedJobs = [...jobs];
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.method() === 'GET' && url.pathname === '/api/v1/sources') {
+      return route.fulfill({ json: savedSources });
+    }
+    if (request.method() === 'GET' && url.pathname === '/api/v1/crawl-jobs') {
+      return route.fulfill({ json: savedJobs });
+    }
+    if (request.method() === 'GET' && url.pathname === '/api/v1/crawler/records') {
+      return route.fulfill({ json: { records, total: records.length } });
+    }
+    if (request.method() === 'POST' && url.pathname === '/api/v1/sources') {
+      const payload = request.postDataJSON();
+      const created = {
+        ...payload,
+        source_id: `src-e2e-${savedSources.length + 1}`,
+        status: 'active',
+        health: {},
+      };
+      savedSources.push(created);
+      return route.fulfill({ status: 201, json: created });
+    }
+    if (request.method() === 'POST' && url.pathname === '/api/v1/crawl-jobs') {
+      const payload = request.postDataJSON();
+      const job = {
+        job_id: `job-e2e-${savedJobs.length + 1}`,
+        ...payload,
+        state: 'queued',
+        stats: {},
+      };
+      savedJobs.unshift(job);
+      return route.fulfill({ status: 201, json: job });
+    }
+    return route.fulfill({ status: 404, json: { detail: 'Not found' } });
+  });
+}

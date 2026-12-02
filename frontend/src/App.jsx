@@ -3,7 +3,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { CrawlerProvider } from './context/CrawlerContext';
 import Sidebar from './components/layout/Sidebar';
 import Topbar from './components/layout/Topbar';
-import { Backdrop, CursorLight, ClickRings, AlertOverlay } from './components/effects/Backdrop';
+import { Backdrop, CursorLight, ClickRings } from './components/effects/Backdrop';
 import { TargetLock, useMagnetic, useCameraParallax } from './components/effects/Interactions';
 import { useAutoQuality } from './hooks/useAutoQuality';
 import BootSequence from './components/effects/BootSequence';
@@ -76,7 +76,6 @@ function Shell() {
       <PerfOverlay />
       <TargetLock />
       <ClickRings />
-      <AlertOverlay />
       <CommandPalette />
       {booting && <BootSequence key={bootKey} onDone={bootDone} />}
     </div>

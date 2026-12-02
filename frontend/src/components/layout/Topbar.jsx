@@ -1,7 +1,7 @@
-// Top bar + live hex ticker
+// Top bar for navigation and the real crawler status.
 import { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { useFleet } from '../../context/CrawlerContext';
+import { useCrawlerStatus } from '../../context/CrawlerContext';
 import Icon from './Icon';
 import { TABS } from './Sidebar';
 
@@ -14,46 +14,9 @@ function Clock() {
   return <span className="mono clock">{t.toISOString().slice(11, 19)} UTC</span>;
 }
 
-const hex = (n) =>
-  Array.from({ length: n }, () => '0123456789abcdef'[(Math.random() * 16) | 0]).join('');
-
-const makeItems = () => [
-  `TOR-CIRCUIT ${hex(4)}::${hex(4)} ROTATED`,
-  `SHA256 ${hex(16)}…`,
-  `NODE EU-W-02 LATENCY ${(40 + Math.random() * 80).toFixed(0)}ms`,
-  `ONION ${hex(16)}.onion INDEXED`,
-  `PGP KEY 0x${hex(8).toUpperCase()} VERIFIED`,
-  `PACKETS ${(Math.random() * 9 + 1).toFixed(2)}M/s`,
-  `I2P TUNNEL ${hex(6)} UP`,
-  `ENTROPY POOL ${(90 + Math.random() * 9).toFixed(1)}%`,
-];
-
-function Ticker() {
-  // decorative telemetry stream, regenerated now and then
-  const [items, setItems] = useState(makeItems);
-  useEffect(() => {
-    const iv = setInterval(() => setItems(makeItems()), 20000);
-    return () => clearInterval(iv);
-  }, []);
-  const row = items.map((t, i) => (
-    <span key={i}>
-      <i>◆</i>
-      {t}
-    </span>
-  ));
-  return (
-    <div className="ticker mono" aria-hidden="true">
-      <div className="ticker-track">
-        {row}
-        {row}
-      </div>
-    </div>
-  );
-}
-
 export default function Topbar() {
-  const { activeTab, rainEnabled, setRainEnabled, triggerCritical, setPaletteOpen } = useApp();
-  const { status: fleetStatus } = useFleet();
+  const { activeTab, rainEnabled, setRainEnabled, setPaletteOpen } = useApp();
+  const { status: fleetStatus } = useCrawlerStatus();
   const tab = TABS.find((t) => t.id === activeTab);
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -75,7 +38,7 @@ export default function Topbar() {
         <div className="topbar-right">
           <span className={`live-pill ${fleetStatus === 'running' ? '' : 'is-off'}`}>
             <i />
-            {fleetStatus === 'running' ? 'LIVE' : fleetStatus.toUpperCase()}
+            {fleetStatus.toUpperCase()}
           </span>
           <Clock />
           <button
@@ -88,13 +51,8 @@ export default function Topbar() {
           >
             <Icon name="rain" />
           </button>
-          <button className="top-btn" data-magnetic onClick={() => triggerCritical()} title="Fire a test critical event">
-            <Icon name="alert" size={15} />
-            <span>Simulate critical</span>
-          </button>
         </div>
       </header>
-      <Ticker />
     </>
   );
 }

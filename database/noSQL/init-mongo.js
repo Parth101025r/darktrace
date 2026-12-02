@@ -11,10 +11,10 @@
 //   The dev API uses MongoDB alerts/threats; the separate SQL alerts table is
 //   not synchronized with these collections. Users, sources, and jobs live in SQL.
 //
-// Enums below are copied from the code, not invented:
-//   severity  — backend/dev_server.py AlertPayload + frontend/src/mock-data/threats.json
-//   category  — frontend/src/mock-data/threats.json (6 values)
-//   ioc type  — frontend/src/mock-data/threats.json (domain/ip/hash/url/email)
+// Enums below mirror the API document contracts:
+//   severity  — backend/dev_server.py AlertPayload
+//   category  — database/noSQL/models.py Threat
+//   ioc type  — database/noSQL/models.py Indicator
 //   job kind/state — backend/db_utils.py (kept in SQL; referenced here only as strings)
 
 const dbName = "darktrace";
@@ -40,8 +40,7 @@ const IOC_TYPE = ["domain", "ip", "hash", "url", "email"];
 const ISO_DATE = { bsonType: "date", description: "ISO date — store as Date, not string" };
 
 // ---------------------------------------------------------------- threats
-// One document per threat found by the crawler / intel feed.
-// Source: frontend/src/mock-data/threats.json (40 rows, thr-001..thr-040).
+// One document per threat found by the intel feed.
 // Why a document, not rows: indicators + tags are variable-length arrays,
 // enrichment is an open-ended object, and a threat is always read whole
 // (ThreatIntelligence card) — no joins needed at read time.
@@ -208,7 +207,7 @@ ensureCollection("crawled_documents", {
 ]);
 
 // ---------------------------------------------------------- activity_events
-// Append-only Command Center feed. Source: frontend/src/mock-data/activity.json
+// Append-only event history for external integrations.
 // (29 rows: time, level info/success/warn/error, severity, text).
 // High write volume, never updated, queried only by recency — a capped
 // TTL collection, not a relational table.
@@ -258,7 +257,7 @@ ensureCollection("siem_events", {
 
 // -------------------------------------------------------------- crawl_logs
 // Per-run crawler telemetry (throughput, latency, Tor circuit, pages).
-// Source: frontend/src/mock-data/crawlers.json + CrawlerContext.
+// Crawl telemetry emitted by backend workers.
 // The crawl_job row (Postgres) holds the state machine + final stats;
 // the per-minute telemetry that produces those stats is append-only
 // time-series data and belongs here, not in a row that gets rewritten.

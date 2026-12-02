@@ -6,7 +6,7 @@ import { CubeLogo } from '../effects/Interactions';
 export const TABS = [
   { id: 'command', label: 'Command Center', short: 'Command', icon: 'radar', hint: 'Overview & KPIs' },
   { id: 'crawler', label: 'Dark Web Crawler', short: 'Crawler', icon: 'web', hint: 'Live crawl control' },
-  { id: 'intel', label: 'Threat Intelligence', short: 'Intel', icon: 'shield', hint: 'IOCs & findings' },
+  { id: 'intel', label: 'Crawler Records', short: 'Records', icon: 'shield', hint: 'Normalized output' },
 ];
 
 export default function Sidebar() {

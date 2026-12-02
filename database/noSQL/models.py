@@ -9,9 +9,8 @@ No database connection is needed to import this file — validation only.
 Install: ``pip install pydantic`` (already in the backend's stack).
 
 Field-name notes (kept identical to the code that produces/consumes them):
-- ``threats`` mirrors ``frontend/src/mock-data/threats.json`` field for
-  field, plus the lifecycle fields the UI will need (``status``,
-  ``case_id``, ``assigned_to``).
+- ``threats`` mirrors the stored threat API contract, including lifecycle
+  fields (``status``, ``case_id``, ``assigned_to``).
 - ``alerts`` mirrors ``backend/dev_server.py`` ``AlertPayload``.
 - ``crawled_documents`` mirrors the ``DocumentIngest`` payload the
   crawler POSTs to ``/api/v1/ingestion/document`` (backend/main.py).

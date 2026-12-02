@@ -1,5 +1,5 @@
 """
-login.py — standalone Login / SignUp service, everything in one file.
+login_darktress.py — standalone Login / SignUp service, everything in one file.
 
 Owns the `users` table and is the only place that creates JWTs. Other
 backends (e.g. Dark Web Monitor Module 1) just validate the token with
@@ -21,11 +21,10 @@ Env vars (set these, e.g. in a .env file or your shell):
     REFRESH_TOKEN_EXPIRE_DAYS=7
 
 Run:
-    uvicorn login:app --reload --port 8001
+    uvicorn login_darktress:app --reload --port 8001
 
 First run only — create the users table (no Alembic in this single-file version):
-    python -c "import asyncio; from login import engine, Base; asyncio.run(engine.begin().__anext__())" 2>/dev/null
-    # simplest: just call create_tables() below once, see __main__ block at bottom
+    python login_darktress.py
 """
 
 import os
@@ -286,11 +285,11 @@ async def logout(current_user: User = Depends(get_current_user)):
 
 
 # ---------------------------------------------------------------------------
-# One-time table creation helper — run `python login.py` once before first use
+# One-time table creation helper — run `python login_darktress.py` once before first use
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     import asyncio
     print("Creating users table if it doesn't exist...")
     asyncio.run(create_tables())
-    print("Done. Now run: uvicorn login:app --reload --port 8001")
+    print("Done. Now run: uvicorn login_darktress:app --reload --port 8001")

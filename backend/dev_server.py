@@ -9,7 +9,7 @@ database integration it stores:
   PostgreSQL (``backend/db_utils.py`` + ``database/SQL/schema.sql``) —
   users, sources, crawl jobs, cases, and hashed revoked-token markers.
   MongoDB (``backend/app/services/mongo_store.py``,
-  collections in ``database/noSQL/``) — alerts and threats.
+  collections in ``database/noSQL/``) — alerts, threats, and crawler records.
 
 Redis is no longer used by this backend at all.
 
@@ -23,8 +23,7 @@ From the repository root, optionally load Mongo seed data with
 ``python -m database.noSQL.seed`` (set ``MONGO_URL`` / ``MONGO_DB`` in that
 process environment when they differ from the local defaults).
 
-Endpoints keep the shapes the frontend already uses (``frontend/src/api.js``),
-plus the new threat endpoints:
+Frontend and crawler endpoints include:
   POST /api/v1/auth/register  POST /api/v1/auth/token
   POST /api/v1/auth/refresh   POST /api/v1/auth/logout
   GET  /api/v1/auth/me
@@ -33,7 +32,8 @@ plus the new threat endpoints:
   PATCH /api/v1/threats/{threat_id}
   GET  /api/v1/dashboard/summary
   GET  /api/v1/sources        POST /api/v1/sources
-  GET  /api/v1/crawl-jobs     POST /api/v1/crawl-jobs
+  GET  /api/v1/crawl-jobs     POST /api/v1/crawl-jobs (runs the M2 crawler)
+  POST /api/v1/ingest         GET  /api/v1/crawler/records
 
 Auth is JWT (``backend/app/core/security.py``: scrypt passwords, 15-minute
 access tokens, 7-day refresh tokens). Revocation markers are SHA-256 hashes
@@ -51,15 +51,18 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import hmac
 import json
+import logging
 import os
 from typing import Literal
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 load_dotenv()
 
@@ -78,8 +81,7 @@ from app.schemas.auth import RefreshRequest, RegisterRequest  # noqa: E402
 from app.services import mongo_store  # noqa: E402
 from app.services import user_store  # noqa: E402
 
-DEV_SOURCE_ID = "src_dev_001"
-
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -162,21 +164,6 @@ async def _current_user(authorization: str = Header(default="")) -> dict:
     return user
 
 
-async def _ensure_dev_source(created_by: str) -> None:
-    """The frontend queues crawl jobs against one safe local source.
-    Create it (once, owned by the first registered user) if the
-    sources table is empty — e.g. a fresh database without seed.sql."""
-    if await db.list_sources(limit=1):
-        return
-    try:
-        await db.create_source(
-            "Development source", "forum", "development-only", created_by,
-            source_id=DEV_SOURCE_ID,
-        )
-    except db.DuplicateError:
-        pass  # another request created it first
-
-
 @app.get("/health", tags=["System"])
 async def health() -> dict:
     pg = await db.health_check()
@@ -196,7 +183,6 @@ async def register(payload: RegisterRequest) -> dict:
         )
     except db.DuplicateError:
         raise HTTPException(status_code=409, detail="Username or email already exists")
-    await _ensure_dev_source(user["usr_id"])
     return _user_out(user)
 
 
@@ -406,13 +392,89 @@ async def list_crawl_jobs(
 
 
 @app.post("/api/v1/crawl-jobs", status_code=status.HTTP_201_CREATED, tags=["Crawl Jobs"])
-async def create_crawl_job(payload: CrawlJobPayload, _: dict = Depends(_current_user)) -> dict:
+async def create_crawl_job(
+    payload: CrawlJobPayload,
+    background_tasks: BackgroundTasks,
+    _: dict = Depends(_current_user),
+) -> dict:
     source = await db.get_source(payload.source_id)
     if not source or source["status"] != "active":
         raise HTTPException(status_code=404, detail="Active source not found")
+    auth_ref = source.get("auth_ref")
+    if not isinstance(auth_ref, str) or not auth_ref.strip():
+        raise HTTPException(status_code=403, detail="Source has no authorization record")
+    url = source.get("onion_addr")
+    parsed_url = urlsplit(url or "")
+    if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+        raise HTTPException(status_code=422, detail="Source must have an absolute HTTP(S) URL")
     try:
-        return await db.create_crawl_job(payload.intent_id, payload.source_id, payload.kind)
+        job = await db.create_crawl_job(payload.intent_id, payload.source_id, payload.kind)
     except db.ReferenceViolationError:
         raise HTTPException(status_code=404, detail="Active source not found")
     except db.InvalidValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    background_tasks.add_task(_run_crawler_job, job, source)
+    return job
+
+
+def _crawler_ingest_key() -> str:
+    key = os.getenv("CRAWLER_INGEST_API_KEY") or os.getenv("BACKEND_API_KEY") or "mock-api-key"
+    if os.getenv("APP_ENV") == "production" and key == "mock-api-key":
+        raise HTTPException(status_code=503, detail="Configure a non-default crawler API key")
+    return key
+
+
+@app.post("/api/v1/ingest", tags=["Crawler Ingestion"])
+async def ingest_crawler_record(
+    payload: dict,
+    idempotency_key: str = Header(default="", alias="X-Idempotency-Key"),
+    api_key: str = Header(default="", alias="X-API-Key"),
+) -> Response:
+    if not hmac.compare_digest(api_key, _crawler_ingest_key()):
+        raise HTTPException(status_code=401, detail="Invalid crawler API key")
+    record_id = payload.get("record_id")
+    if not isinstance(record_id, str) or not record_id or idempotency_key != record_id:
+        raise HTTPException(status_code=422, detail="X-Idempotency-Key must match record_id")
+    if not all(isinstance(payload.get(key), str) and payload[key].strip() for key in ("source", "url", "content")):
+        raise HTTPException(status_code=422, detail="Crawler record requires source, url and content")
+    if not isinstance(payload.get("provenance"), dict):
+        raise HTTPException(status_code=422, detail="Crawler record requires provenance")
+    inserted = await mongo_store.insert_crawler_record(payload)
+    return Response(status_code=201 if inserted else 409)
+
+
+@app.get("/api/v1/crawler/records", tags=["Crawler Ingestion"])
+async def list_crawler_records(
+    limit: int = 100, offset: int = 0, _: dict = Depends(_current_user)
+) -> dict:
+    if limit < 1 or limit > 1000 or offset < 0:
+        raise HTTPException(status_code=422, detail="limit must be 1-1000 and offset >= 0")
+    records = await mongo_store.list_crawler_records(limit=limit, offset=offset)
+    return {"records": records, "total": await mongo_store.count_crawler_records()}
+
+
+async def _run_crawler_job(job: dict, source: dict) -> None:
+    try:
+        await db.start_job(job["job_id"])
+        metrics = await run_in_threadpool(_execute_actual_crawler, source, job["intent_id"])
+        if metrics["fetch_failed"] or metrics["ingest_failed"]:
+            errors = []
+            if metrics["fetch_failed"]:
+                errors.append(f'{metrics["fetch_failed"]} fetch(es) failed')
+            if metrics["ingest_failed"]:
+                errors.append(f'{metrics["ingest_failed"]} record(s) failed ingestion')
+            await db.fail_job(job["job_id"], "; ".join(errors), stats=metrics)
+            return
+        await db.finish_job(job["job_id"], stats=metrics)
+    except Exception as exc:
+        try:
+            await db.fail_job(job["job_id"], f"{type(exc).__name__}: {exc}")
+        except db.DatabaseError:
+            logger.exception("Could not persist crawler job failure", extra={"job_id": job["job_id"]})
+        logger.exception("Crawler job failed", extra={"job_id": job["job_id"]})
+
+
+def _execute_actual_crawler(source: dict, run_id: str) -> dict:
+    from app.services.crawler_runtime import run_source_pipeline
+
+    return run_source_pipeline(source, run_id)

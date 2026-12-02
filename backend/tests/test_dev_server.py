@@ -78,7 +78,7 @@ async def _wipe_postgres():
 
 async def _wipe_mongo():
     m = mongo_store.mongo()
-    for name in ("alerts", "threats", "counters", "indicators"):
+    for name in ("alerts", "threats", "crawler_records", "counters", "indicators"):
         await m[name].delete_many({})
 
 
@@ -104,7 +104,7 @@ def test_health_reports_both_databases(client):
     assert r.json()["storage"]["mongodb"]["ok"] is True
 
 
-def test_register_login_me_and_dev_source(client):
+def test_register_login_me_and_no_synthetic_source(client):
     r = client.post("/api/v1/auth/register", json=U)
     assert r.status_code == 201, r.text
     assert r.json()["usr_id"].startswith("usr_")
@@ -117,8 +117,7 @@ def test_register_login_me_and_dev_source(client):
     assert client.get("/api/v1/auth/me").status_code == 401
 
     sources = client.get("/api/v1/sources", headers=_headers(tokens))
-    assert sources.status_code == 200
-    assert any(s["source_id"] == "src_dev_001" for s in sources.json())
+    assert sources.status_code == 200 and sources.json() == []
 
 
 def test_alerts_live_in_mongodb_and_dashboard_counts_them(client):
@@ -153,18 +152,42 @@ def test_threats_list_and_patch(client):
     assert client.get("/api/v1/threats/nope", headers=h).status_code == 404
 
 
-def test_crawl_jobs_live_in_postgres(client):
+def test_crawl_jobs_run_the_real_pipeline(client, monkeypatch):
     tokens = _login(client)
     h = _headers(tokens)
+    monkeypatch.setattr(
+        dev_server,
+        "_execute_actual_crawler",
+        lambda source, run_id: {
+            "fetched": 1,
+            "fetch_skipped_incremental": 0,
+            "fetch_failed": 0,
+            "ingest_failed": 0,
+        },
+    )
+    source = client.post(
+        "/api/v1/sources",
+        json={
+            "name": "Authorized test source",
+            "source_type": "forum",
+            "onion_addr": "http://127.0.0.1:9999/source",
+            "auth_ref": "AUTH-TEST-1",
+        },
+        headers=h,
+    )
+    assert source.status_code == 201, source.text
     created = client.post(
         "/api/v1/crawl-jobs",
-        json={"intent_id": "intent_1", "source_id": "src_dev_001", "kind": "manual"},
+        json={"intent_id": "intent_1", "source_id": source.json()["source_id"], "kind": "manual"},
         headers=h,
     )
     assert created.status_code == 201, created.text
     assert created.json()["job_id"] == "job_001"
     assert created.json()["state"] == "queued"
-    assert client.get("/api/v1/crawl-jobs", headers=h).json()[0]["job_id"] == "job_001"
+    jobs = client.get("/api/v1/crawl-jobs", headers=h).json()
+    assert jobs[0]["job_id"] == "job_001"
+    assert jobs[0]["state"] == "done"
+    assert jobs[0]["stats"]["fetched"] == 1
     assert (
         client.post(
             "/api/v1/crawl-jobs",

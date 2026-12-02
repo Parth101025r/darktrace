@@ -1,5 +1,5 @@
 // Shared UI state for the app shell (tab, rain, palette, boot).
-// Crawler data lives in CrawlerContext; this file only mirrors its status so the rain and globe react to it.
+// Crawler status is mirrored here for the app's visual effects.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { eventBus } from '../hooks/eventBus';
 import { useCrawlerStatus } from './CrawlerContext';
@@ -14,14 +14,12 @@ const tabFromHash = () => {
 const AppContext = createContext(null);
 
 export function AppProvider({ children }) {
-  const { status: crawlerStatus, command } = useCrawlerStatus();
+  const { status: crawlerStatus } = useCrawlerStatus();
   const [activeTab, setActiveTab] = useState(tabFromHash); // opens on the tab in the URL, so reload and deep links work
   const [rainEnabled, setRainEnabled] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [bootKey, setBootKey] = useState(0);
   const crawlerActive = crawlerStatus === 'running';
-
-  const setCrawlerActive = useCallback((on) => command(on ? 'start' : 'stop'), [command]);
 
   const changeTab = useCallback((tab) => {
   // one history entry per real tab change, so Back/Forward walk through the tabs you visited
@@ -43,8 +41,6 @@ useEffect(() => {
   return () => window.removeEventListener('popstate', onPop);
 }, []);
 
-  // rain and the alert overlay react to this
-  const triggerCritical = useCallback((threat) => eventBus.emit('critical', threat), []);
   const replayBoot = useCallback(() => setBootKey((k) => k + 1), []);
 
   useEffect(() => {
@@ -62,11 +58,9 @@ useEffect(() => {
       bootKey,
       replayBoot,
       crawlerActive,
-      setCrawlerActive,
       crawlerStatus,
-      triggerCritical,
     }),
-    [activeTab, changeTab, rainEnabled, paletteOpen, bootKey, replayBoot, crawlerActive, setCrawlerActive, crawlerStatus, triggerCritical]
+    [activeTab, changeTab, rainEnabled, paletteOpen, bootKey, replayBoot, crawlerActive, crawlerStatus]
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
