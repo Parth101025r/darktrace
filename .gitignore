@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+dbCreds.txt
 
 # Node.js / Vite
 /frontend/node_modules/
